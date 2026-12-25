@@ -2,7 +2,12 @@
 
 ## v4.10.11（当前发布状态）
 
-2026-12-26 在 Darwin arm64 上准备发布 `ace-mcp-4.10.11.tgz`。发布前核对构建、独立安装、基准、真实评测和密钥扫描，发布后分别核对两端 master、annotated tag、Release 和下载文件的 SHA-256。
+2026-12-26 已发布 [Gitee Release](https://gitee.com/AndrewFengCode/ace-mcp/releases/tag/v4.10.11) 和 [GitHub Release](https://github.com/0215AndrewFeng/ACE-MCP/releases/tag/v4.10.11)。
+
+- Darwin arm64、Node.js 24.14.0 上全量测试 431/431、构建后 worker 35/35、本地评测 13/13。构建、安装脚本语法、doctor、密钥扫描、8/16/32 并发基准及隔离 tgz 安装验证均通过。
+- 两端 master 在发布时均指向 `9fbf956b5ce4780f5905eddb0a31751edc833cb8`，带注释的 `v4.10.11` 标签对象均为 `ebacd45a09ed49554f71af5132f172fa2cdc8a28`，解析到同一发布提交。后续发布记录单独提交到 master。
+- Gitee Release #1515551（附件 #4357096）与 GitHub Release #497507616（附件 #941588634）均为最新正式版，标题和正文一致。两端公开下载的 `ace-mcp-4.10.11.tgz` 均为 482830 字节，SHA-256 均为 `3bcce7461088055b6b95f3002e7b949afd54039e6ea045b89fb0ac8b2d19e487`。
+- 本机 NVM 与基础 PATH 下的全局命令均返回 4.10.11。LaunchAgent 重启后 77/77 个项目已就绪，watcher 正常，启动维护队列已清空，租约已释放。
 
 本次仅发布 tgz。以下同时要求 Windows ZIP 的命令适用于双产物齐备后。单独发布 tgz 时使用托管平台的 Release 接口，正文及附件清单应与实际发布内容一致。
 

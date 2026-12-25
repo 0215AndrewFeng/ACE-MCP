@@ -5,14 +5,21 @@ Author: feng.ling
 - [x] Verify master, both mirrors, tag availability, platform and release scope.
 - [x] Synchronize package versions, tests, macOS installer, documentation and maintenance script packaging.
 - [x] Validate source and built workers, benchmark, local eval, doctor, secret scan and isolated tgz installation.
-- [ ] Review the staged paths, commit and push master and the annotated tag to both mirrors.
-- [ ] Publish the same verified tgz and release notes on both hosts, verify downloads and record the local upgrade.
+- [x] Review the staged paths, commit and push master and the annotated tag to both mirrors.
+- [x] Publish the same verified tgz and release notes on both hosts, verify downloads and record the local upgrade.
 
 ## Release checks
 
 - On Darwin arm64 with Node 24.14.0, release manifest tests passed 37/37, the full suite 431/431, the built worker 35/35 and the local evaluation 13/13 (8 file and 5 routing cases). The build, installer syntax, diff check and 8/16/32 release benchmark passed. Doctor reported 9 OK, 1 warning for the running service on 8787 and 0 errors.
 - `npm run release:pack` produced `ace-mcp-4.10.11.tgz` (482830 bytes, SHA-256 `3bcce7461088055b6b95f3002e7b949afd54039e6ea045b89fb0ac8b2d19e487`). All 17 required paths were present across 314 entries. No tests or local evaluation data were included. The configured Gitee token scan passed for project files, history and the tgz.
 - Downloading Node headers timed out on the first isolated install. Using the installed Node 24.14.0 headers, a fresh temporary prefix and HOME passed CLI version, doctor, Codex configuration and Web health checks. The self-contained Windows ZIP and combined Windows smoke remain pending on Windows x64 with Node 22.
+
+## Handoff on 2026-12-26
+
+- Gitee and GitHub both received release commit `9fbf956b5ce4780f5905eddb0a31751edc833cb8` on master. Both annotated tags have object ID `ebacd45a09ed49554f71af5132f172fa2cdc8a28` and peel to that release commit. The handoff commit advances master only.
+- [Gitee #1515551](https://gitee.com/AndrewFengCode/ace-mcp/releases/tag/v4.10.11) attachment #4357096 and [GitHub #497507616](https://github.com/0215AndrewFeng/ACE-MCP/releases/tag/v4.10.11) asset #941588634 are the same tgz. Both releases are latest, with identical titles and normalized notes. Each public download matches the local size and SHA-256 above. The Gitee installer also matches the tagged script.
+- Both the interactive NVM shell and base PATH reported 4.10.11. LaunchAgent PID 67105 completed startup in 14.426 s with 77/77 ready, 8 active watchers, 69 periodic-only projects, no lost lease and no pending work. Five HTTP routing cases passed after restart. The first took 13.683 s and the other four took at most 20 ms.
+- A read-only FTS check before restart found 198933 chunks, 198933 lexical rows and 198933 semantic rows with zero excess or missing entries. No historical cleanup or checkout removal was performed during release.
 
 # Indexing and search follow-up
 
