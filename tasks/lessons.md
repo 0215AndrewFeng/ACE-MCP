@@ -1,5 +1,11 @@
 # Lessons
 
+- 2026-12-25: Check real multi-prefix routing with a full candidate budget. Driving FTS5 MATCH once per highlighted row can exceed the worker deadline. Test both the query plan and the exact selected project set, including linked checkouts and branch-only evidence.
+- 2026-12-25: Exercise no-op event retries and failures at the same timestamp. Keep failures visible to freshness checks and bound retention independently per project.
+
+- 2026-12-25: Validate a complete large-project recovery through the symbol graph phase. Candidate resolution inside a long write transaction can starve lease renewals even after file replacements are fast. Compute outside SQLite and verify ownership inside each bounded automatic write.
+- 2026-12-25: A running parent may spawn a rebuilt SQLite index worker before the parent restarts. Test the new worker against the previous schema and initialize required mappings before its first data operation, keeping migration off the heartbeat connection.
+- 2026-12-25: FTS5 chunk IDs can be reused when a project is recreated. Track independent lexical and semantic rowids, verify that cascade deletes remove both rows, and recheck a live replacement before deleting a duplicate.
 - 2026-08-15: Every repository push must be mirrored to both Gitee `origin` and GitHub `github`. A version release must create the corresponding annotated version tag, push it to both remotes, and mirror the Release title, body, state, and attached assets to both hosting sites; before reporting success, verify both branch/tag refs and Release asset names/sizes. README repository links must list Gitee first and GitHub immediately after it.
 - 2026-08-14: Root-only watchers still need a global per-process budget. One native watcher per registered project can exceed a low LaunchAgent FD limit; cap active watchers and retain eventual correctness by reporting overflow projects as periodic-only participants in startup and periodic reconciliation.
 - 2026-08-14: Never delete FTS5 rows one chunk at a time through an `UNINDEXED` identifier column. SQLite cannot use that column as an index, so every DELETE scans the FTS table; batch all chunk IDs for one file into a single `IN (...)` deletion per FTS table and cover it with a scan-count regression.

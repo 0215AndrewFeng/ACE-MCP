@@ -177,6 +177,8 @@ mkdirSync(path.join(stageDir, "runtime"), { recursive: true });
   "dist",
   "node_modules",
   "scripts/reindex-projects.mjs",
+  "scripts/repair-fts.mjs",
+  "scripts/prune-index-history.mjs",
   "package.json",
   "package-lock.json",
   "README.md",

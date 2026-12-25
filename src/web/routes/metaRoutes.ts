@@ -66,6 +66,7 @@ function getMaintenanceQueueHealth(indexCoordinator: WebAppDependencies["indexCo
     elapsedMs: 0,
     pending: 0,
     reason: null,
+    skippedUnchanged: 0,
     startedAt: null,
     total: 0,
   };

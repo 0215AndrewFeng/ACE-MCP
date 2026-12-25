@@ -179,6 +179,7 @@ export interface AutomaticMaintenanceQueueStatus {
   elapsedMs: number;
   pending: number;
   reason: string | null;
+  skippedUnchanged: number;
   startedAt: string | null;
   total: number;
 }
@@ -195,6 +196,13 @@ interface ProjectWatchState {
   lastEventAt?: string;
   lastSuccessAt?: string;
   maxWaitTimer?: NodeJS.Timeout;
+  periodicSnapshot?: {
+    cleanGit: boolean;
+    fingerprint: string;
+    indexedAt: string;
+    indexVersion: number;
+    skippedScans: number;
+  };
   processing: boolean;
   rerunRequested: boolean;
   retryTimer?: NodeJS.Timeout;
@@ -222,6 +230,7 @@ interface AutomaticMaintenanceQueueState {
   currentProjectRootPath?: string;
   finishedAtMs?: number;
   reason: string;
+  skippedUnchanged: number;
   startedAtMs: number;
   total: number;
 }
@@ -307,7 +316,7 @@ export interface IndexStorageWorker {
   releaseIndexMaintenanceLease(ownerId: string): Promise<boolean>;
   releaseLease(): void;
   renewIndexMaintenanceLease(ownerId: string, expiresAtMs: number, nowMs: number): Promise<boolean>;
-  resolveSymbolGraph(projectId: string, changedFileIds: string[]): Promise<void>;
+  resolveSymbolGraph(projectId: string, changedFileIds: string[], maintenanceOwnerId?: string): Promise<void>;
   tryAcquireIndexMaintenanceLease(ownerId: string, expiresAtMs: number, nowMs: number): Promise<boolean>;
   writeChunkVectors(
     entries: Array<{ chunkId: string; embedding: number[]; modelName: string }>,
@@ -353,8 +362,8 @@ export function createSynchronousIndexStorageWorker(
     async renewIndexMaintenanceLease(ownerId, expiresAtMs, nowMs) {
       return store.renewIndexMaintenanceLease(ownerId, expiresAtMs, nowMs);
     },
-    async resolveSymbolGraph(projectId, changedFileIds) {
-      store.resolveSymbolGraph(projectId, new Set(changedFileIds));
+    async resolveSymbolGraph(projectId, changedFileIds, maintenanceOwnerId) {
+      store.resolveSymbolGraph(projectId, new Set(changedFileIds), maintenanceOwnerId);
     },
     async tryAcquireIndexMaintenanceLease(ownerId, expiresAtMs, nowMs) {
       return store.tryAcquireIndexMaintenanceLease(ownerId, expiresAtMs, nowMs);
@@ -434,7 +443,17 @@ const WATCH_MAX_ACTIVE_WATCHERS = 8;
 const WATCH_CIRCUIT_FAILURE_THRESHOLD = 8;
 const WATCH_CIRCUIT_RESET_MS = 60_000;
 const WATCH_RECOVERY_STABLE_RESET_MS = 30_000;
+// Recheck files absent from Git status at least once per six periodic passes.
+const MAX_PERIODIC_SKIPPED_SCANS = 5;
 const CJK_DECODE_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+function sourceInventoryFingerprint(files: CollectedFile[], project: ProjectInfo): string {
+  return computeSha256(Buffer.from(JSON.stringify([
+    project.languages,
+    project.markers,
+    files.map((file) => [file.relativePath, file.mtimeMs, file.size]),
+  ])));
+}
 
 export function scoreDecodedContent(content: string): number {
   const replacementCount = (content.match(/\uFFFD/g) ?? []).length;
@@ -484,6 +503,7 @@ export class IndexCoordinator {
   private automaticWatchAllowed = true;
   private automaticUpdatesStarted = false;
   private automaticMaintenanceQueueState?: AutomaticMaintenanceQueueState;
+  private automaticMaintenanceResumeRoot?: string;
   private automaticMaintenanceLeaseLastError?: string;
   private automaticMaintenanceLeaseLastLostReason?: AutomaticMaintenanceLeaseStatus["lastLostReason"];
   private automaticMaintenanceLeaseLastRenewedAtMs = 0;
@@ -493,6 +513,7 @@ export class IndexCoordinator {
   private automaticMaintenanceLeaseHeartbeatTimer?: NodeJS.Timeout;
   private readonly automaticMaintenanceLeaseOwnerId = `${process.pid}:${randomUUID()}`;
   private automaticMaintenanceLeaseReady?: Promise<boolean>;
+  private automaticMaintenanceLeaseRelease?: Promise<void>;
   private automaticMaintenanceLeaseState: AutomaticMaintenanceLeaseState = "idle";
   private automaticMaintenanceLeaseUsers = 0;
   private closing = false;
@@ -504,6 +525,7 @@ export class IndexCoordinator {
   private reconcileRequested = false;
   private reconciliationPromise?: Promise<void>;
   private reconciliationTimer?: NodeJS.Timeout;
+  private startupLeaseRetry?: NodeJS.Timeout;
   private readonly suppressedProjectRoots = new Set<string>();
   private readonly watchIntentRevisions = new Map<string, number>();
   private readonly watchers = new Map<string, ProjectWatchState>();
@@ -736,7 +758,7 @@ export class IndexCoordinator {
   }
 
   public getAutomaticMaintenanceLeaseStatus(): AutomaticMaintenanceLeaseStatus {
-    const expired = this.automaticMaintenanceLeaseState === "held"
+    const expired = (this.automaticMaintenanceLeaseState === "held" || this.automaticMaintenanceLeaseState === "foreign-owner")
       && this.automaticMaintenanceLeaseExpiresAtMs <= Date.now();
     return {
       expiresAt: this.automaticMaintenanceLeaseExpiresAtMs > 0
@@ -764,6 +786,7 @@ export class IndexCoordinator {
         elapsedMs: 0,
         pending: 0,
         reason: null,
+        skippedUnchanged: 0,
         startedAt: null,
         total: 0,
       };
@@ -778,6 +801,7 @@ export class IndexCoordinator {
       elapsedMs: Math.max(0, endMs - state.startedAtMs),
       pending: Math.max(0, state.total - state.completed - current),
       reason: state.reason,
+      skippedUnchanged: state.skippedUnchanged,
       startedAt: new Date(state.startedAtMs).toISOString(),
       total: state.total,
     };
@@ -964,10 +988,12 @@ export class IndexCoordinator {
 
   private isPeriodicFastSkipState(projectRootPath: string, state: ProjectWatchState | undefined): boolean {
     return Boolean(
-      state?.active &&
+      state && (state.active || state.coverage === "periodic-only") &&
       !state.dirty &&
       state.failureCount === 0 &&
       !state.processing &&
+      !state.watchRecoveryInProgress &&
+      state.watchRetryAttempts === 0 &&
       !this.inFlightIndex.has(projectRootPath) &&
       this.automaticProjectRoots.has(projectRootPath) &&
       !this.pausedProjectRoots.has(projectRootPath) &&
@@ -1024,7 +1050,8 @@ export class IndexCoordinator {
     if (modeResolution.effectiveMode === "full") {
       return "full";
     }
-    if (!modeResolution.latestIndexEventKnown) {
+    const snapshot = watchState.periodicSnapshot;
+    if (!modeResolution.latestIndexEventKnown || !snapshot) {
       return "incremental";
     }
 
@@ -1040,22 +1067,49 @@ export class IndexCoordinator {
     }
 
     const gitStatus = await this.readGitStatus(projectRootPath, lastIndexedCommit);
+    if (
+      !gitStatus.isGitRepo || !gitStatus.reliable || gitStatus.currentCommit !== lastIndexedCommit ||
+      !gitStatus.changedFiles || !gitStatus.untrackedFiles
+    ) {
+      return "incremental";
+    }
+
+    const cleanGit = gitStatus.changedFiles.length === 0 && gitStatus.untrackedFiles.length === 0;
+    // Returning to a clean tree can itself delete or revert previously indexed dirty files.
+    const verifyFiles = !cleanGit || !snapshot.cleanGit || snapshot.skippedScans >= MAX_PERIODIC_SKIPPED_SCANS;
+    if (verifyFiles) {
+      const ignoreManager = await IgnoreManager.create(projectRootPath, this.settings.excludePatterns);
+      const files = await collectSourceFiles(projectRootPath, this.settings, ignoreManager);
+      const project = await detectProject(projectRootPath, files);
+      if (sourceInventoryFingerprint(files, project) !== snapshot.fingerprint) {
+        return "incremental";
+      }
+    }
+
     const currentWatchState = this.watchers.get(projectRootPath);
     if (
       currentWatchState !== watchState ||
-      currentWatchState?.generation !== candidate.generation ||
+      currentWatchState.generation !== candidate.generation ||
+      currentWatchState.periodicSnapshot !== snapshot ||
       !this.isPeriodicFastSkipState(projectRootPath, currentWatchState)
     ) {
       return "incremental";
     }
 
-    return (
-      gitStatus.isGitRepo &&
-      gitStatus.reliable &&
-      gitStatus.currentCommit &&
-      gitStatus.changedFiles?.length === 0 &&
-      gitStatus.untrackedFiles?.length === 0
-    ) ? "skip" : "incremental";
+    try {
+      const persisted = this.store.getProjectByRoot(projectRootPath);
+      if (
+        persisted?.status !== "ready" || persisted.index_version !== snapshot.indexVersion ||
+        persisted.last_index_at !== snapshot.indexedAt || this.store.latestIndexEventHasFailures(projectId) !== false
+      ) {
+        return "incremental";
+      }
+    } catch {
+      return "incremental";
+    }
+    snapshot.cleanGit = cleanGit;
+    snapshot.skippedScans = verifyFiles ? 0 : snapshot.skippedScans + 1;
+    return "skip";
   }
 
   public async startAutomaticUpdates(): Promise<void> {
@@ -1086,15 +1140,24 @@ export class IndexCoordinator {
       return;
     }
 
-    void this.reconcileWatchedProjects("startup");
+    this.runBackgroundReconciliation("startup");
 
     const reconcileMs = Math.max(0, this.settings.watchReconcileSeconds ?? 600) * 1000;
     if (reconcileMs > 0) {
       this.reconciliationTimer = setInterval(() => {
-        void this.reconcileWatchedProjects("periodic");
+        this.runBackgroundReconciliation("periodic");
       }, reconcileMs);
       this.reconciliationTimer.unref();
     }
+  }
+
+  private runBackgroundReconciliation(reason: "startup" | "periodic" | "startup-retry"): void {
+    void this.reconcileWatchedProjects(reason).catch((error) => {
+      this.logger.warn("automatic index reconciliation failed", {
+        error: error instanceof Error ? error.message : String(error),
+        reason,
+      });
+    });
   }
 
   public stopAutomaticUpdates(): void {
@@ -1105,6 +1168,9 @@ export class IndexCoordinator {
     this.latestAutomaticRefresh = undefined;
     this.reconcileRequested = false;
     this.reconciliationPromise = undefined;
+    this.automaticMaintenanceResumeRoot = undefined;
+    clearTimeout(this.startupLeaseRetry);
+    this.startupLeaseRetry = undefined;
     clearInterval(this.reconciliationTimer);
     this.reconciliationTimer = undefined;
     for (const projectRootPath of [...this.watchers.keys()]) {
@@ -1267,6 +1333,7 @@ export class IndexCoordinator {
     let activeLease: { expiresAtMs: number; ownerId: string } | null = null;
     try {
       activeLease = this.store.getActiveIndexMaintenanceLease();
+      this.automaticMaintenanceLeaseLastError = undefined;
     } catch (error) {
       this.automaticMaintenanceLeaseLastError = error instanceof Error ? error.message : String(error);
     }
@@ -1276,6 +1343,7 @@ export class IndexCoordinator {
       this.automaticMaintenanceLeaseState = "foreign-owner";
       return;
     }
+    this.automaticMaintenanceLeaseExpiresAtMs = 0;
     this.automaticMaintenanceLeaseState = "lost";
   }
 
@@ -1287,12 +1355,12 @@ export class IndexCoordinator {
     }
     clearInterval(this.automaticMaintenanceLeaseHeartbeatTimer);
     this.automaticMaintenanceLeaseHeartbeatTimer = undefined;
-    await this.automaticMaintenanceLeaseHeartbeat?.catch(() => undefined);
-    this.automaticMaintenanceLeaseHeartbeat = undefined;
-    this.automaticMaintenanceLeaseLastLostReason = "same-owner-expired";
-    this.automaticMaintenanceLeaseState = "acquiring";
     const worker = this.getMaintenanceLeaseWorker();
     const reacquire = (async () => {
+      await this.automaticMaintenanceLeaseHeartbeat?.catch(() => undefined);
+      this.automaticMaintenanceLeaseHeartbeat = undefined;
+      this.automaticMaintenanceLeaseLastLostReason = "same-owner-expired";
+      this.automaticMaintenanceLeaseState = "acquiring";
       const nowMs = Date.now();
       const expiresAtMs = nowMs + INDEX_MAINTENANCE_LEASE_TTL_MS;
       try {
@@ -1324,6 +1392,10 @@ export class IndexCoordinator {
   }
 
   private async enterAutomaticMaintenanceLease(): Promise<boolean> {
+    // The owner ID is shared across runs. Finish the old DELETE before acquiring a new lease.
+    while (this.automaticMaintenanceLeaseRelease) {
+      await this.automaticMaintenanceLeaseRelease.catch(() => undefined);
+    }
     this.automaticMaintenanceLeaseUsers += 1;
     if (!this.automaticMaintenanceLeaseReady) {
       const worker = this.getMaintenanceLeaseWorker();
@@ -1365,7 +1437,7 @@ export class IndexCoordinator {
       if (acquired && this.automaticMaintenanceLeaseExpiresAtMs <= Date.now()) {
         acquired = await this.reacquireExpiredAutomaticMaintenanceLease(ready);
       }
-      const valid = acquired && this.automaticMaintenanceLeaseExpiresAtMs > Date.now();
+      const valid = acquired && this.isAutomaticMaintenanceLeaseActive(Date.now());
       if (!valid) {
         this.automaticMaintenanceLeaseUsers -= 1;
         if (this.automaticMaintenanceLeaseUsers === 0 && this.automaticMaintenanceLeaseReady === ready) {
@@ -1387,7 +1459,15 @@ export class IndexCoordinator {
     if (this.automaticMaintenanceLeaseUsers > 0) {
       return;
     }
+    this.automaticMaintenanceLeaseRelease = this.releaseAutomaticMaintenanceLease();
+    try {
+      await this.automaticMaintenanceLeaseRelease;
+    } finally {
+      this.automaticMaintenanceLeaseRelease = undefined;
+    }
+  }
 
+  private async releaseAutomaticMaintenanceLease(): Promise<void> {
     const ready = this.automaticMaintenanceLeaseReady;
     this.automaticMaintenanceLeaseReady = undefined;
     clearInterval(this.automaticMaintenanceLeaseHeartbeatTimer);
@@ -1430,14 +1510,19 @@ export class IndexCoordinator {
     }
   }
 
+  private isAutomaticMaintenanceLeaseActive(nowMs: number): boolean {
+    // A failed heartbeat may leave a foreign owner's expiry in the diagnostics.
+    return this.automaticMaintenanceLeaseObservedOwnerId === undefined
+      && (this.automaticMaintenanceLeaseState === "held" || this.automaticMaintenanceLeaseState === "renewal-failed")
+      && this.automaticMaintenanceLeaseExpiresAtMs > nowMs;
+  }
+
   private assertAutomaticMaintenanceLeaseActive(origin: IndexOrigin): void {
     if (origin !== "automatic") {
       return;
     }
     const nowMs = Date.now();
-    const stateAllowsWork = this.automaticMaintenanceLeaseState === "held"
-      || this.automaticMaintenanceLeaseState === "renewal-failed";
-    if (stateAllowsWork && this.automaticMaintenanceLeaseExpiresAtMs > nowMs) {
+    if (this.isAutomaticMaintenanceLeaseActive(nowMs)) {
       return;
     }
     if (this.automaticMaintenanceLeaseExpiresAtMs <= nowMs) {
@@ -1457,11 +1542,8 @@ export class IndexCoordinator {
     }
     await this.automaticMaintenanceLeaseHeartbeat;
     const nowMs = Date.now();
-    const stateAllowsRenewal = this.automaticMaintenanceLeaseState === "held"
-      || this.automaticMaintenanceLeaseState === "renewal-failed";
     if (
-      stateAllowsRenewal &&
-      this.automaticMaintenanceLeaseExpiresAtMs > nowMs &&
+      this.isAutomaticMaintenanceLeaseActive(nowMs) &&
       this.automaticMaintenanceLeaseExpiresAtMs - nowMs <= INDEX_MAINTENANCE_LEASE_REFRESH_WINDOW_MS
     ) {
       await this.getOrStartAutomaticMaintenanceLeaseHeartbeat(this.getMaintenanceLeaseWorker());
@@ -1469,7 +1551,8 @@ export class IndexCoordinator {
     this.assertAutomaticMaintenanceLeaseActive(origin);
   }
 
-  public reconcileWatchedProjects(reason = "manual"): Promise<void> {
+  public reconcileWatchedProjects(requestedReason = "manual"): Promise<void> {
+    const reason = requestedReason === "startup-retry" ? "startup" : requestedReason;
     if (this.reconciliationPromise) {
       if (this.automaticMaintenanceQueueState?.active) {
         this.automaticMaintenanceQueueState.coalescedRequests += 1;
@@ -1483,12 +1566,19 @@ export class IndexCoordinator {
     const generation = this.automaticUpdatesGeneration;
     let queueStateForRun: AutomaticMaintenanceQueueState | undefined;
     const run = async (): Promise<void> => {
+      if (reason !== "manual" && this.isAutomaticUpdateGenerationCurrent(generation)) {
+        clearTimeout(this.startupLeaseRetry);
+        this.startupLeaseRetry = undefined;
+      }
       do {
         this.reconcileRequested = false;
         let refreshedSnapshot: AutomaticProjectOwnershipSnapshot | undefined;
         let periodicFastSkipCandidates: Map<string, PeriodicFastSkipCandidate> | undefined;
         if (reason === "periodic") {
           periodicFastSkipCandidates = this.capturePeriodicFastSkipCandidates();
+        }
+        // Registrations may have changed while the previous process held the lease.
+        if (reason === "periodic" || requestedReason === "startup-retry") {
           try {
             refreshedSnapshot = await this.refreshAutomaticProjectRoots(generation);
           } catch (error) {
@@ -1505,14 +1595,24 @@ export class IndexCoordinator {
         ) {
           return;
         }
-        const projectRoots = reason === "manual"
+        let projectRoots = reason === "manual"
           ? this.getWatchStatuses().map((status) => status.projectRootPath)
           : refreshedSnapshot?.projectRootPaths ?? [...this.automaticProjectRoots].sort();
+        if (reason !== "manual" && this.automaticMaintenanceResumeRoot !== undefined) {
+          // Rotate the current ownership snapshot, even if the next root was removed between runs.
+          const resumeRoot = this.automaticMaintenanceResumeRoot;
+          this.automaticMaintenanceResumeRoot = undefined;
+          const offset = projectRoots.findIndex((root) => root >= resumeRoot);
+          if (offset > 0) {
+            projectRoots = [...projectRoots.slice(offset), ...projectRoots.slice(0, offset)];
+          }
+        }
         const queueState: AutomaticMaintenanceQueueState = {
           active: true,
           coalescedRequests: this.automaticMaintenanceQueueState?.coalescedRequests ?? 0,
           completed: 0,
           reason,
+          skippedUnchanged: 0,
           startedAtMs: Date.now(),
           total: projectRoots.length,
         };
@@ -1520,14 +1620,14 @@ export class IndexCoordinator {
         this.automaticMaintenanceQueueState = queueState;
         for (const projectRootPath of projectRoots) {
           queueState.currentProjectRootPath = projectRootPath;
-          if (
-            this.automaticMaintenanceLeaseReady &&
-            this.automaticMaintenanceLeaseExpiresAtMs <= Date.now()
-          ) {
-            this.logger.warn("automatic index reconciliation stopped after maintenance lease expiry", { reason });
+          if (reason !== "manual" && !this.isAutomaticUpdateGenerationCurrent(generation)) {
             return;
           }
-          if (reason !== "manual" && !this.isAutomaticUpdateGenerationCurrent(generation)) {
+          if (this.automaticMaintenanceLeaseReady && !this.isAutomaticMaintenanceLeaseActive(Date.now())) {
+            if (reason !== "manual") {
+              this.automaticMaintenanceResumeRoot = projectRootPath;
+            }
+            this.logger.warn("automatic index reconciliation stopped after maintenance lease expiry", { reason });
             return;
           }
           if (
@@ -1552,7 +1652,8 @@ export class IndexCoordinator {
               continue;
             }
             if (periodicDecision === "skip") {
-              this.logger.debug("periodic index skipped for clean Git project", { projectRootPath });
+              queueState.skippedUnchanged += 1;
+              this.logger.debug("periodic index skipped for unchanged project", { projectRootPath });
               continue;
             }
             await this.indexProject(projectRootPath, periodicDecision, undefined, "automatic");
@@ -1585,8 +1686,24 @@ export class IndexCoordinator {
       try {
         await this.withAutomaticMaintenanceLease(run);
       } catch (error) {
-        if (error instanceof AppError && error.code === "INDEX_MAINTENANCE_BUSY") {
-          this.logger.debug("automatic index reconciliation deferred to active owner", { reason });
+        // The previous owner may release or expire after the failed acquire but before our lookup.
+        const ownerDisappeared = reason === "startup" && !queueStateForRun &&
+          error instanceof AppError && error.code === "INDEX_MAINTENANCE_LEASE_LOST" &&
+          this.automaticMaintenanceLeaseState === "lost" && !this.automaticMaintenanceLeaseLastError;
+        if (ownerDisappeared || (error instanceof AppError && error.code === "INDEX_MAINTENANCE_BUSY")) {
+          this.logger.debug("automatic index reconciliation deferred after lease contention", { reason });
+          // A restarted daemon can outlive its predecessor's persisted lease.
+          // Recheck ownership at expiry even when periodic reconciliation is disabled.
+          if (reason === "startup" && this.isAutomaticUpdateGenerationCurrent(generation) && !this.startupLeaseRetry) {
+            const delayMs = Math.max(100, this.automaticMaintenanceLeaseExpiresAtMs - Date.now());
+            this.startupLeaseRetry = setTimeout(() => {
+              this.startupLeaseRetry = undefined;
+              if (this.isAutomaticUpdateGenerationCurrent(generation)) {
+                this.runBackgroundReconciliation("startup-retry");
+              }
+            }, delayMs);
+            this.startupLeaseRetry.unref();
+          }
           return;
         }
         throw error;
@@ -2514,6 +2631,7 @@ export class IndexCoordinator {
      */
     let gitCommit: string | null = null;
     let gitOptimized = false;
+    let cleanGit = false;
 
     if (mode === "incremental") {
       const lastIndexedCommit = this.store.getLastIndexedCommit(projectId);
@@ -2521,6 +2639,7 @@ export class IndexCoordinator {
 
       if (gitStatus.isGitRepo && gitStatus.reliable && gitStatus.currentCommit) {
         gitCommit = gitStatus.currentCommit;
+        cleanGit = gitStatus.changedFiles?.length === 0 && gitStatus.untrackedFiles?.length === 0;
 
         // If we have a previous index and git tells us what changed
         if (lastIndexedCommit && gitStatus.changedFiles && gitStatus.untrackedFiles) {
@@ -2787,7 +2906,11 @@ export class IndexCoordinator {
         changedFileIds.add(buildStableId([projectId, deletedPath]));
       }
       await this.ensureAutomaticMaintenanceLeaseActive(origin);
-      await indexStorageWorker.resolveSymbolGraph(projectId, [...changedFileIds]);
+      await indexStorageWorker.resolveSymbolGraph(
+        projectId,
+        [...changedFileIds],
+        origin === "automatic" ? this.automaticMaintenanceLeaseOwnerId : undefined,
+      );
     }
     const symbolGraphMs = Math.round(performance.now() - symbolGraphStartedAtMs);
     this.reportIndexProgress(progress, {
@@ -2907,6 +3030,15 @@ export class IndexCoordinator {
         currentWatchState.lastSuccessAt = new Date().toISOString();
       }
       currentWatchState.dirty = !indexSucceeded || !caughtUp;
+      currentWatchState.periodicSnapshot = indexSucceeded && caughtUp && this.automaticUpdatesStarted
+        ? {
+          cleanGit,
+          fingerprint: sourceInventoryFingerprint(sourceFiles, project),
+          indexedAt: timestamp,
+          indexVersion: finalization.indexVersion,
+          skippedScans: 0,
+        }
+        : undefined;
       this.watcherDirty.set(normalizedRoot, currentWatchState.dirty);
       if (indexSucceeded && caughtUp) {
         this.clearWatchIndexTimers(currentWatchState);

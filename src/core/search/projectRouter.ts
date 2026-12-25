@@ -11,6 +11,7 @@ import {
   type QueryAnalysis,
 } from "../common/types.js";
 import type { SQLiteStore } from "../storage/sqliteStore.js";
+import { linkedWorktreeMainRoot } from "../project/gitHelper.js";
 import { findAggregateProjectRoots } from "../project/projectHierarchy.js";
 import { analyzeQuery, boundProjectRouteTerms } from "./queryAnalyzer.js";
 import { ProjectSummaryRouteCatalog } from "./projectSummaryRouteCatalog.js";
@@ -96,6 +97,8 @@ export interface ProjectRoutingEvaluation {
   summary: {
     decisionAccuracy: number;
     meanReciprocalRank: number;
+    passed: number;
+    passRate: number;
     recallAt3: number;
     top1Accuracy: number;
     total: number;
@@ -335,7 +338,23 @@ export class ProjectRouter {
       accumulators.set(match.projectRootPath, accumulator);
     }
 
+    // Count a copied hit once when the main checkout has all the same evidence.
+    // A branch with its own symbols, files or terms remains independently routable.
+    const duplicates = new Set<string>();
+    if (accumulators.size > 1) {
+      await Promise.all([...accumulators.values()].map(async (item) => {
+        const mainRoot = await linkedWorktreeMainRoot(item.projectRootPath);
+        const main = mainRoot && accumulators.get(mainRoot);
+        if (main && main !== item
+          && [...item.seenEvidence].every((key) => main.seenEvidence.has(key))
+          && [...item.matchedTerms].every((term) => main.matchedTerms.has(term))) {
+          duplicates.add(item.projectRootPath);
+        }
+      }));
+    }
+
     const scoredCandidates: CandidateScoreDetails[] = [...accumulators.values()]
+      .filter((item) => !duplicates.has(item.projectRootPath))
       .map((item) => {
         const tokenCoverage = routeConceptCoverage(routeConcepts, item.matchedTerms);
         const mixedConceptCoverage = exactMixedConceptCoverage(routeConcepts, item.matchedTerms);
@@ -436,10 +455,9 @@ export class ProjectRouter {
       const candidateProjects = resolution.candidates.map((candidate) => candidate.projectRootPath);
       const firstRelevantIndex = candidateProjects.findIndex((projectRootPath) => expectedProjects.has(projectRootPath));
       const firstRelevantRank = firstRelevantIndex >= 0 ? firstRelevantIndex + 1 : undefined;
-      const projectMatch = input.expectedProjects.length === 0
-        ? actualProjects.length === 0
-        : input.expectedProjects.length === actualProjects.length
-          && input.expectedProjects.every((projectRootPath) => actualProjects.includes(projectRootPath));
+      const selectedProjects = new Set(actualProjects);
+      const projectMatch = expectedProjects.size === selectedProjects.size
+        && [...expectedProjects].every((projectRootPath) => selectedProjects.has(projectRootPath));
       results.push({
         ...input,
         actualDecision: resolution.decision,
@@ -451,6 +469,7 @@ export class ProjectRouter {
     }
 
     const projectCases = results.filter((result) => result.expectedProjects.length > 0);
+    const passed = results.filter((result) => result.passed).length;
     const decisionAccuracy = results.length > 0
       ? results.filter((result) => result.actualDecision === result.expectedDecision).length / results.length
       : 1;
@@ -473,6 +492,8 @@ export class ProjectRouter {
       summary: {
         decisionAccuracy: roundScore(decisionAccuracy),
         meanReciprocalRank: roundScore(meanReciprocalRank),
+        passed,
+        passRate: results.length > 0 ? passed / results.length : 1,
         recallAt3: roundScore(recallAt3),
         top1Accuracy: roundScore(top1Accuracy),
         total: results.length,

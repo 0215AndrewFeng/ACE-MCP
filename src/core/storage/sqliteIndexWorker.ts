@@ -23,6 +23,7 @@ if (!data) {
 
 const logger = new Logger(data.logFilePath, data.logLevel);
 const store = new SQLiteStore(data.databasePath, logger);
+let ftsReady = false;
 
 function toErrorPayload(error: unknown): { message: string; stack?: string } {
   if (error instanceof Error) {
@@ -35,6 +36,12 @@ function handleRequest(request: SQLiteIndexWorkerRequest): void {
   let response: SQLiteIndexWorkerResponse;
   try {
     let result: boolean | FinalizeProjectIndexResult | PrepareProjectIndexResult | null = null;
+    // A running parent can load a newly built worker before its own restart.
+    // Keep schema migration off the independent lease heartbeat connection.
+    if (!ftsReady && ["deleteFiles", "writeFileIndexBatch", "ensureSemanticIndex"].includes(request.method)) {
+      store.initializeFtsRows();
+      ftsReady = true;
+    }
     switch (request.method) {
       case "tryAcquireIndexMaintenanceLease":
         result = store.tryAcquireIndexMaintenanceLease(
@@ -66,7 +73,11 @@ function handleRequest(request: SQLiteIndexWorkerRequest): void {
         store.ensureSemanticIndex(request.payload.projectId);
         break;
       case "resolveSymbolGraph":
-        store.resolveSymbolGraph(request.payload.projectId, new Set(request.payload.changedFileIds));
+        store.resolveSymbolGraph(
+          request.payload.projectId,
+          new Set(request.payload.changedFileIds),
+          request.payload.maintenanceOwnerId,
+        );
         break;
       case "prepareProjectIndex":
         result = store.prepareProjectIndex(

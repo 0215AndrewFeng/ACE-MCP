@@ -159,8 +159,12 @@ export class SQLiteIndexWorkerClient {
     });
   }
 
-  public resolveSymbolGraph(projectId: string, changedFileIds: string[]): Promise<void> {
-    return this.request<void>({ id: 0, method: "resolveSymbolGraph", payload: { changedFileIds, projectId } });
+  public resolveSymbolGraph(projectId: string, changedFileIds: string[], maintenanceOwnerId?: string): Promise<void> {
+    return this.request<void>({
+      id: 0,
+      method: "resolveSymbolGraph",
+      payload: { changedFileIds, maintenanceOwnerId, projectId },
+    });
   }
 
   public writeChunkVectors(

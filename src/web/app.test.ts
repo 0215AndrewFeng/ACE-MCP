@@ -197,6 +197,7 @@ test("health and config expose automatic index update state", async () => {
       pendingExplicit: 0,
     });
     assert.deepEqual(health.maintenanceQueue, {
+      skippedUnchanged: 0,
       active: false,
       coalescedRequests: 0,
       completed: 0,

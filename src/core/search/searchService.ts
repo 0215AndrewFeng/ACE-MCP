@@ -40,6 +40,8 @@ import { readFileSnippet } from "../project/fileSnippet.js";
 import { analyzeQuery, boundProjectRouteTerms, buildFtsQuery } from "./queryAnalyzer.js";
 import type { EmbeddingProvider } from "./embedding.js";
 import { SQLiteStore } from "../storage/sqliteStore.js";
+import type { ProjectRow } from "../storage/sqliteStoreTypes.js";
+import type { SQLiteSearchCandidateGroups } from "../storage/sqliteSearchWorkerProtocol.js";
 import {
   SQLiteSearchWorkerClient,
   SQLiteSearchWorkerOverloadError,
@@ -79,8 +81,13 @@ const SEARCH_CACHE_MAX_SIZE_DEFAULT = 100;
 
 const SEARCH_CACHE_TTL_MS_DEFAULT = 60 * 1000; // 1 minute
 
+type FileCounts = Pick<SearchResponse["stats"], "indexedFiles" | "scannedFiles">;
+type QueryResponse = Omit<SearchResponse, "stats"> & {
+  stats: Pick<SearchResponse["stats"], "resultCount" | "searchMs"> & { fileCounts?: FileCounts };
+};
+
 interface SearchCacheEntry {
-  response: SearchResponse;
+  response: QueryResponse;
   timestamp: number;
 }
 
@@ -111,7 +118,7 @@ function getSearchWorkerCapacityError(error: unknown): AppError | null {
 export class SearchService {
   /** Nested cache: projectId -> (cacheKey -> entry) for efficient per-project eviction */
   private readonly searchCache = new Map<string, Map<string, SearchCacheEntry>>();
-  private readonly inFlightSearches = new Map<string, Promise<SearchResponse>>();
+  private readonly inFlightSearches = new Map<string, { projectId: string; operation: Promise<QueryResponse> }>();
   private readonly sqliteSearchWorker: SQLiteSearchWorkerClient;
   private searchCacheSize = 0;
 
@@ -144,19 +151,16 @@ export class SearchService {
     );
   }
 
-  private buildCacheKey(
-    projectId: string,
-    indexVersion: number,
-    query: string,
-    mode: SearchMode,
-    topK: number,
-    filters?: SearchFilters,
-    resultMode?: SearchResultMode,
-  ): { key: string; projectId: string } {
-    return {
-      key: JSON.stringify({ filters, indexVersion, mode, projectId, query, resultMode, topK }),
-      projectId,
-    };
+  private cacheSearch(projectId: string, key: string, response: QueryResponse): void {
+    let entries = this.searchCache.get(projectId);
+    if (!entries) {
+      entries = new Map();
+      this.searchCache.set(projectId, entries);
+    }
+    // Replacing an expired entry must also move it to the end of the eviction order.
+    if (!entries.delete(key)) this.searchCacheSize++;
+    entries.set(key, { response, timestamp: Date.now() });
+    this.evictSearchCache();
   }
 
   private evictSearchCache(): void {
@@ -165,7 +169,7 @@ export class SearchService {
     // Evict expired entries
     for (const [pid, entries] of this.searchCache) {
       for (const [key, entry] of entries) {
-        if (now - entry.timestamp > ttl) {
+        if (now - entry.timestamp >= ttl) {
           entries.delete(key);
           this.searchCacheSize--;
         }
@@ -176,8 +180,7 @@ export class SearchService {
     }
 
     // Evict oldest if over max.
-    // v4.6.0 (#35): entries are only inserted on miss and never re-set, so each
-    // per-project Map's insertion order is chronological — the globally oldest entry
+    // Each per-project Map's insertion order is chronological — the globally oldest entry
     // is always one of the per-project heads. Compare heads (k-way) instead of
     // collecting and sorting every entry (O(evicted × projects) vs O(n log n)).
     while (this.searchCacheSize > this.cacheMaxSize) {
@@ -204,6 +207,7 @@ export class SearchService {
 
   /** Return cache diagnostics */
   public getCacheStats(): { projectCount: number; totalEntries: number; maxSize: number; ttlMs: number } {
+    this.evictSearchCache();
     return {
       maxSize: this.cacheMaxSize,
       projectCount: this.searchCache.size,
@@ -218,6 +222,9 @@ export class SearchService {
 
   public clearSearchCache(projectId?: string): void {
     if (projectId) {
+      for (const [key, pending] of this.inFlightSearches) {
+        if (pending.projectId === projectId) this.inFlightSearches.delete(key);
+      }
       const entries = this.searchCache.get(projectId);
       if (entries) {
         this.searchCacheSize -= entries.size;
@@ -226,6 +233,7 @@ export class SearchService {
       return;
     }
 
+    this.inFlightSearches.clear();
     this.searchCache.clear();
     this.searchCacheSize = 0;
   }
@@ -298,82 +306,67 @@ export class SearchService {
     filters?: SearchFilters,
     resultMode: SearchResultMode = "full",
     budget: SearchBudget = DEFAULT_SEARCH_BUDGET,
-  ): Promise<SearchResponse> {
+  ): Promise<QueryResponse> {
     const project = this.store.getProjectByRoot(projectRootPath);
     if (!project) {
       return Promise.reject(new AppError("PROJECT_NOT_INDEXED", `Project has not been indexed yet: ${projectRootPath}`));
     }
-    const { key: cacheKey } = this.buildCacheKey(
-      project.project_id,
-      project.index_version,
-      query,
-      mode,
-      topK,
-      filters,
-      resultMode,
-    );
-    const key = JSON.stringify({ budget, cacheKey, includeContextLines });
-    const existing = this.inFlightSearches.get(key);
-    if (existing) {
-      return existing;
+    const projectId = project.project_id;
+    const contextLines = resultMode === "full" ? normalizeIncludeContextLines(includeContextLines) : 0;
+    const normalizedFilters = normalizeSearchFilters(filters);
+    const key = JSON.stringify({
+      budget, contextLines, filters: normalizedFilters, indexVersion: project.index_version, mode, projectId, query, resultMode, topK,
+    });
+    const cached = this.searchCache.get(projectId)?.get(key);
+    if (cached && Date.now() - cached.timestamp < this.cacheTtlMs) {
+      return Promise.resolve({
+        ...cached.response,
+        notes: [...cached.response.notes, "Cache hit"],
+      });
     }
+    const existing = this.inFlightSearches.get(key);
+    if (existing) return existing.operation;
     const operation = this.executePlainQuery(
+      project,
       projectRootPath,
       query,
       mode,
       topK,
-      includeContextLines,
-      filters,
+      contextLines,
+      normalizedFilters,
       resultMode,
       budget,
-    );
-    this.inFlightSearches.set(key, operation);
-    void operation.then(
-      () => {
-        if (this.inFlightSearches.get(key) === operation) this.inFlightSearches.delete(key);
-      },
-      () => {
-        if (this.inFlightSearches.get(key) === operation) this.inFlightSearches.delete(key);
-      },
-    );
+    ).then((response) => {
+      const degraded = response.diagnostics.executedStrategies.some((phase) => phase.error !== undefined || phase.timedOut);
+      if (!degraded && this.inFlightSearches.get(key)?.operation === operation) {
+        this.cacheSearch(projectId, key, response);
+      }
+      return response;
+    }).finally(() => {
+      if (this.inFlightSearches.get(key)?.operation === operation) this.inFlightSearches.delete(key);
+    });
+    this.inFlightSearches.set(key, { projectId, operation });
     return operation;
   }
 
   private async executePlainQuery(
+    project: ProjectRow,
     projectRootPath: string,
     query: string,
     mode: SearchMode,
     topK: number,
-    includeContextLines = DEFAULT_INCLUDE_CONTEXT_LINES,
-    filters?: SearchFilters,
-    resultMode: SearchResultMode = "full",
-    budget: SearchBudget = DEFAULT_SEARCH_BUDGET,
-  ): Promise<SearchResponse> {
+    normalizedIncludeContextLines: number,
+    normalizedFilters: SearchFilters | undefined,
+    resultMode: SearchResultMode,
+    budget: SearchBudget,
+  ): Promise<QueryResponse> {
     const startedAt = performance.now();
     const deadline = startedAt + budget.totalMs;
     const timedOutPhases: string[] = [];
-    const project = this.store.getProjectByRoot(projectRootPath);
-    if (!project) {
-      throw new AppError("PROJECT_NOT_INDEXED", `Project has not been indexed yet: ${projectRootPath}`);
-    }
-
-    const { key: cacheKey, projectId: cacheProjectId } = this.buildCacheKey(project.project_id, project.index_version, query, mode, topK, filters, resultMode);
-    const projectCache = this.searchCache.get(cacheProjectId);
-    const cached = projectCache?.get(cacheKey);
-    // Cache is valid for ALL modes (including semantic/hybrid) when indexVersion matches
-    if (cached && Date.now() - cached.timestamp < this.cacheTtlMs) {
-      return {
-        ...cached.response,
-        notes: [...(cached.response.notes || []), "Cache hit"],
-      };
-    }
-
     const analysis = analyzeQuery(query);
     const notes: string[] = [];
     const resultSets: SearchResult[][] = [];
     const executedStrategies: SearchPhaseStat[] = [];
-    const normalizedIncludeContextLines = normalizeIncludeContextLines(includeContextLines);
-    const normalizedFilters = normalizeSearchFilters(filters);
     const fanoutLimit = Math.min(this.settings.searchFanoutLimit || SEARCH_FANOUT_LIMIT, Math.max(topK, topK * (this.settings.searchFanoutMultiplier || SEARCH_FANOUT_MULTIPLIER)));
     let vectorCacheHit = false;
     let vectorCandidateCount = 0;
@@ -490,7 +483,7 @@ export class SearchService {
     });
     const remainingMs = Math.max(0, deadline - performance.now());
     const candidateBudgetMs = Math.min(remainingMs, Math.max(budget.ftsMs, budget.symbolMs));
-    let candidateGroups = emptyCandidateGroups();
+    let candidateGroups: SQLiteSearchCandidateGroups = emptyCandidateGroups();
     let candidateRequestTimedOut = false;
     let candidateRequestError: string | undefined;
     if (candidateBudgetMs <= 0) {
@@ -558,6 +551,9 @@ export class SearchService {
     const pathResults = recordCandidatePhase(
       "path", pathEnabled, candidateGroups.path, analysis.isPathLike ? "mode-disabled" : "query-not-path-like",
     );
+    if (candidateGroups.identifierBoost.error !== undefined) {
+      recordCandidatePhase("identifier-boost", true, candidateGroups.identifierBoost, "mode-disabled");
+    }
     const parallelDurationMs = Math.round(performance.now() - parallelStartedAt);
     notes.push(`Combined SQLite candidate request completed in ${parallelDurationMs}ms`);
 
@@ -574,18 +570,14 @@ export class SearchService {
     }
 
     const provider = this.embeddingProvider;
-    const vectorModelName = provider.getModelName();
-    const vectorCoverage = this.store.getVectorCoverage(project.project_id, vectorModelName);
-
-    // v4.2.2: Check if vectors are available BEFORE enabling vector search
-    // Do NOT do lazy hydration in the search path - it blocks for minutes
-    const hasVectors = this.store.hasVectorIndex(project.project_id, vectorModelName);
-    const vectorModeRequested = mode === "semantic" || mode === "hybrid";
-    let effectiveVectorEnabled = this.settings.enableVectorSearch && vectorModeRequested && hasVectors;
+    const vectorRequested = this.settings.enableVectorSearch && (mode === "semantic" || mode === "hybrid");
+    const vectorModelName = vectorRequested ? provider.getModelName() : "";
+    const vectorCoverage = vectorRequested ? this.store.getVectorCoverage(project.project_id, vectorModelName) : undefined;
+    const effectiveVectorEnabled = (vectorCoverage?.indexedChunkCount ?? 0) > 0;
     let vectorPrefiltered = false;
 
     // If vectors are requested but not available, add a note and skip
-    if (this.settings.enableVectorSearch && vectorModeRequested && !hasVectors) {
+    if (vectorRequested && !effectiveVectorEnabled) {
       vectorSkippedNoVectors = true;
       notes.push("Vector search skipped: vectors not yet indexed. Run index_project first or enable eager vector indexing.");
     }
@@ -672,7 +664,6 @@ export class SearchService {
       skipped: resultMode !== "full",
     });
     const results = applyResultMode(hydratedResults, resultMode);
-    const stats = this.store.getProjectStats(projectRootPath);
     const searchMs = Math.round(performance.now() - startedAt);
     const diagnostics: SearchDiagnostics = {
       candidateCount: mergedResults.length,
@@ -700,7 +691,7 @@ export class SearchService {
       notes.push("Vector search is disabled in settings; semantic results came from semantic FTS only.");
     } else if (vectorSkippedNoVectors) {
       // Note already added above
-    } else if (this.settings.vectorIndexingMode === "lazy" && vectorCoverage.missingChunkCount > 0 && vectorHydratedChunkCount === 0) {
+    } else if (this.settings.vectorIndexingMode === "lazy" && vectorCoverage && vectorCoverage.missingChunkCount > 0 && vectorHydratedChunkCount === 0) {
       notes.push("Vector coverage was already warm for this query; no lazy hydration was needed.");
     }
 
@@ -725,7 +716,7 @@ export class SearchService {
       vectorSkippedNoVectors,
     });
 
-    const response: SearchResponse = {
+    return {
       diagnostics,
       notes,
       projectRootPath,
@@ -733,22 +724,10 @@ export class SearchService {
       resultMode,
       results,
       stats: {
-        indexedFiles: stats?.fileCount ?? 0,
         resultCount: results.length,
-        scannedFiles: stats?.latestIndexEvent?.scannedFiles ?? stats?.fileCount ?? 0,
         searchMs,
       },
     };
-
-    // Store in nested cache
-    if (!this.searchCache.has(project.project_id)) {
-      this.searchCache.set(project.project_id, new Map());
-    }
-    this.searchCache.get(project.project_id)!.set(cacheKey, { response, timestamp: Date.now() });
-    this.searchCacheSize++;
-    this.evictSearchCache();
-
-    return response;
   }
 
   private async runStructuredTermSearch(
@@ -791,7 +770,7 @@ export class SearchService {
     includeContextLines = DEFAULT_INCLUDE_CONTEXT_LINES,
     filters?: SearchFilters,
     resultMode: SearchResultMode = "full",
-  ): Promise<SearchResponse> {
+  ): Promise<QueryResponse> {
     const startedAt = performance.now();
     const project = this.store.getProjectByRoot(projectRootPath);
     if (!project) {
@@ -887,7 +866,6 @@ export class SearchService {
     });
 
     const results = applyResultMode(hydratedResults, resultMode);
-    const stats = this.store.getProjectStats(projectRootPath);
     return {
       diagnostics: {
         candidateCount: mergedResults.length,
@@ -908,9 +886,7 @@ export class SearchService {
       resultMode,
       results,
       stats: {
-        indexedFiles: stats?.fileCount ?? 0,
         resultCount: results.length,
-        scannedFiles: stats?.latestIndexEvent?.scannedFiles ?? stats?.fileCount ?? 0,
         searchMs: Math.round(performance.now() - startedAt),
       },
     };
@@ -924,14 +900,30 @@ export class SearchService {
     includeContextLines = DEFAULT_INCLUDE_CONTEXT_LINES,
     filters?: SearchFilters,
     resultMode: SearchResultMode = "full",
+    indexCounts?: FileCounts,
   ): Promise<SearchResponse> {
     try {
-      return await (parseStructuredQuery(query)
+      const response = await (parseStructuredQuery(query)
         ? this.searchStructuredQuery(projectRootPath, query, mode, topK, includeContextLines, filters, resultMode)
         : this.searchPlainQuery(projectRootPath, query, mode, topK, includeContextLines, filters, resultMode));
+      // Nested clauses need no project aggregates. Never store request-specific index counts in the query cache.
+      const { stats } = response;
+      const { indexedFiles, scannedFiles } = indexCounts ?? (stats.fileCounts ??= this.readFileCounts(projectRootPath));
+      return {
+        ...response,
+        stats: { indexedFiles, resultCount: stats.resultCount, scannedFiles, searchMs: stats.searchMs },
+      };
     } catch (error: unknown) {
       throw getSearchWorkerCapacityError(error) ?? error;
     }
+  }
+
+  private readFileCounts(projectRootPath: string): FileCounts {
+    const project = this.store.getProjectStats(projectRootPath);
+    return {
+      indexedFiles: project?.fileCount ?? 0,
+      scannedFiles: project?.latestIndexEvent?.scannedFiles ?? project?.fileCount ?? 0,
+    };
   }
 
   public async findDefinitions(

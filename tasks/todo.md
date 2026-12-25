@@ -1,3 +1,69 @@
+# v4.10.11 release
+
+Author: feng.ling
+
+- [x] Verify master, both mirrors, tag availability, platform and release scope.
+- [x] Synchronize package versions, tests, macOS installer, documentation and maintenance script packaging.
+- [x] Validate source and built workers, benchmark, local eval, doctor, secret scan and isolated tgz installation.
+- [ ] Review the staged paths, commit and push master and the annotated tag to both mirrors.
+- [ ] Publish the same verified tgz and release notes on both hosts, verify downloads and record the local upgrade.
+
+## Release checks
+
+- On Darwin arm64 with Node 24.14.0, release manifest tests passed 37/37, the full suite 431/431, the built worker 35/35 and the local evaluation 13/13 (8 file and 5 routing cases). The build, installer syntax, diff check and 8/16/32 release benchmark passed. Doctor reported 9 OK, 1 warning for the running service on 8787 and 0 errors.
+- `npm run release:pack` produced `ace-mcp-4.10.11.tgz` (482830 bytes, SHA-256 `3bcce7461088055b6b95f3002e7b949afd54039e6ea045b89fb0ac8b2d19e487`). All 17 required paths were present across 314 entries. No tests or local evaluation data were included. The configured Gitee token scan passed for project files, history and the tgz.
+- Downloading Node headers timed out on the first isolated install. Using the installed Node 24.14.0 headers, a fresh temporary prefix and HOME passed CLI version, doctor, Codex configuration and Web health checks. The self-contained Windows ZIP and combined Windows smoke remain pending on Windows x64 with Node 22.
+
+# Indexing and search follow-up
+
+Author: feng.ling
+
+- [x] Inspect live SQLite plans, periodic activity, search cache reuse, summary state and evaluation coverage.
+- [x] Bound incremental exported type resolution to the target project and verify cross-file resolution.
+- [x] Skip unchanged periodic preparations safely, including Git and watcher fallback paths.
+- [x] Fix result cache isolation, expiry, fallback caching and duplicate statistics.
+- [x] Preview and bound retention of redundant successful index events without removing failure history.
+- [x] Repair incomplete and outdated summary caches during ordinary refresh.
+- [x] Gate file search and project routing independently, and exercise local business cases outside version control.
+- [x] Run focused and integration tests, build, benchmark and check the local service. Preserve all projects and worktrees.
+
+Initial checks reproduced a global usage-kind scan, redundant prepares, cache contamination, stale summaries and same-millisecond no-op event collisions. Storage and package tests passed 55/55, coordinator 124/124, search 40/40, summary and router 39/39. A read-only preview identified 2,115,678 older no-op successes from 59 projects. Only newly written no-op successes enter automatic retention.
+
+The first local cross-project run hit the 30s worker deadline. SQLite restarted a multi-prefix MATCH for up to 500 highlights. Running MATCH once and joining the bounded route list preserved the sampled snippets and order. The next run passed 8/8 file and 3/5 routing cases. Two new regression tests reproduced mixed-term evidence falling below the project quota and duplicate linked-checkout ownership. Prioritizing mixed hits within the quota and suppressing redundant linked evidence fixed both without changing golden expectations. CLI and live HTTP routing passed 5/5. Real paths and queries stay in the ignored golden file.
+
+## Validation
+
+- Node 24.14.0 passed `npm test` (431/431), `npm run test:dist-worker` (build and 35/35), and `npm run release:benchmark` with zero errors or timeouts. Search p95 during indexing was 43/53/71 ms for 8/16/32 concurrency and idle p95 was 888/45/65 ms.
+- A read-only comparison on the same 1,334-file project took 13,873 ms for the original export query and 239 ms for the new one. Both returned zero rows. A separate test exercises positive matches from an unchanged provider and a Java-only edit that issues no export query.
+- An isolated HOME verified dry run, invalid flags, four history batches, failure retention and repeat apply. The local CLI preview found 2,115,871 eligible events across 59 projects. No bulk cleanup, source deletion or VACUUM was performed.
+- The example evaluation passed schema validation. An isolated routing-only run returned exit codes 1 and 0 for mismatched and matching expectations. `npm run eval` passed 13/13, with 7/8 files ranked first and 8/8 in the first five. A live cache probe also exposed a symbol chunk containing text before its reported start line. Added a real-file regression for that range and verified the initial failure.
+- Live periodic maintenance took 10.204 s, skipped 67/76 unchanged projects, and wrote 9 events with no changes. A separate request in the shared logs used a freshness fallback at 30 s, then completed its 30-file update in 37 s with no failures. Final service restart completed 76/76 with no lease loss. Registrations grew during the task, including a newly active root outside the previous cleanup scope's snapshot. Kept all registrations and 19 linked checkouts.
+- HTTP symbol searches alternating context widths 0/2/0/2 returned lines 23–43 and 21–45 (21 and 25 lines), including both cache hits. Live broad routing took 25.344 s after restart and 6.786 s on repeat, leaving limited margin to the worker deadline when cold. `npm run maintenance:fts` reported 196,125 chunks and matching lexical and semantic row counts with no excess or missing rows. Both MATCH probes succeeded for all 75 nonempty projects including 19 worktrees. `git diff --check` passed. The configured-token scanner skipped its comparison because GITEE_TOKEN was unset.
+
+# FTS consistency, write latency and maintenance leases
+
+Author: feng.ling
+
+- [x] Check the live project list, linked worktrees, SQLite layout, lost leases and write timings.
+- [x] Reproduce stale FTS rows, repeated scans and the overlapping lease handoff with focused tests.
+- [x] Use indexed FTS row lookups for replacements, removals and semantic repair, including existing databases.
+- [x] Serialize maintenance lease handoff and resume interrupted reconciliation fairly.
+- [x] Run focused tests, build, full tests and a representative write comparison.
+- [x] Address a real startup failure after the file writes: symbol graph resolution held the SQLite writer past the lease. Compute outside the lock, bound each graph write and check the owner inside each transaction.
+- [x] Apply the selected local index cleanup, preserve source checkouts and verify FTS coverage, registrations and service health.
+
+All 74 registered roots are under `~/work/code`. Keep all 18 linked worktrees per user instruction. No project registration qualifies for removal.
+
+## Validation
+
+- RED reproduced stale lexical/semantic rows, reused IDs, release/acquisition overlap, interrupted maintenance ordering, stale external ownership and a rebuilt worker starting with an older schema.
+- GREEN on Node 24.14.0: `npm test` 409/409, `npm run test:dist-worker` (build and 35/35), `npm run release:benchmark` (during-index search p95 38/58/85 ms and idle 889/49/77 ms at 8/16/32), `git diff --check`.
+- In-memory SQLite comparison using the store API with 50,000 total chunks, 3 warmups and 24 samples, replacing one 4-chunk file. Same-project write p50 16.900 → 0.539 ms. Separate background project write p50 16.774 → 0.302 ms, semantic coverage p50 25.926 → 0.028 ms. Each run checked both FTS tables and the target chunk IDs. These are microbenchmarks.
+- Local preflight: `npm run maintenance:fts` found 193,845 chunks, 311,520 excess lexical and 311,519 excess semantic rows, zero missing. First migration took 59.4 s on this database. The older parent loaded a new worker before schema migration, so the worker now checks the schema before FTS operations. Startup retries at an observed previous lease's expiry.
+- `npm run maintenance:fts -- --apply` removed exactly those 623,039 excess records. Both tables then had 193,845 rows with zero extra or missing. Isolated HOME smoke covered dry run, invalid arguments, repair and idempotence.
+- A 5,069-file full recovery exposed an additional graph-phase write lock. Regression checks now simulate a change in maintenance ownership between transactions and verify that the old owner stops writing. A delayed startup also rechecks registrations on obtaining the lease.
+- The repo-backed LaunchAgent completed 74/74 in 460.8 s with zero warnings/errors, idle lease and no pending work. Both prior non-ready projects recovered with zero failed files (5,069 and 961 files, graph phases 104.0 s and 42.5 s). After recovery all 194,764 chunks matched both mapped FTS rows, with zero pending, excess or missing entries. FTS MATCH probes succeeded for every nonempty project (73/73) including 18/18 worktrees. No checkouts or registrations were removed, and no VACUUM or release was performed.
+
 # v4.10.10 Summary Symbol Enumeration And Forced Refresh
 
 Author: feng.ling

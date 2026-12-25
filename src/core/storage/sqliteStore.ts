@@ -7,7 +7,8 @@ import Database from "better-sqlite3";
 import { buildStableId } from "../indexing/fileFingerprint.js";
 import { JS_EXPORTED_VALUE_TYPE_CANDIDATE_PREFIX } from "../common/types.js";
 import { normalizeAbsolutePath } from "../project/pathNormalizer.js";
-import { buildSemanticFtsQuery, buildSemanticText } from "../search/semanticText.js";
+import { buildFtsQuery } from "../search/queryAnalyzer.js";
+import { buildSemanticFtsQuery, buildSemanticText, CJK_PATTERN } from "../search/semanticText.js";
 import type {
   CallGraphMatch,
   ChunkRecord,
@@ -52,8 +53,10 @@ import {
   safeJsonParse,
 } from "./sqliteStoreHelpers.js";
 import { VectorCacheStore, VECTOR_CACHE_MAX_PROJECTS } from "./vectorCacheStore.js";
+import { insertIndexEvent } from "./indexHistory.js";
 
 const MAX_PROJECT_ROUTE_MATCHES_PER_PROJECT = 20;
+const GRAPH_WRITE_BATCH_SIZE = 1_000;
 const MAX_PROJECT_ROUTE_MATCH_TEXT_LENGTH = 4_096;
 const PROJECT_ROUTE_MATCH_START = "\u0001";
 const PROJECT_ROUTE_MATCH_END = "\u0002";
@@ -165,42 +168,16 @@ export class SQLiteStore {
       return;
     }
 
-    const fileIds = this.db
-      .prepare(
-        `SELECT file_id
-         FROM file
-         WHERE project_id = ?
-           AND relative_path IN (${relativePaths.map(() => "?").join(", ")})`,
-      )
-      .all(projectId, ...relativePaths) as Array<{ file_id: string }>;
-
-    const deleteImports = this.db.prepare("DELETE FROM import_alias WHERE file_id IN (" + fileIds.map(() => "?").join(", ") + ")");
-    const deleteSymbols = this.db.prepare("DELETE FROM symbol WHERE file_id IN (" + fileIds.map(() => "?").join(", ") + ")");
-    const deleteUsages = this.db.prepare("DELETE FROM symbol_usage WHERE file_id IN (" + fileIds.map(() => "?").join(", ") + ")");
-    const deleteFile = this.db.prepare("DELETE FROM file WHERE file_id IN (" + fileIds.map(() => "?").join(", ") + ")");
-    const selectChunkIds = this.db.prepare("SELECT chunk_id FROM chunk WHERE file_id IN (" + fileIds.map(() => "?").join(", ") + ")");
-    const deleteChunks = this.db.prepare("DELETE FROM chunk WHERE file_id IN (" + fileIds.map(() => "?").join(", ") + ")");
-
-    const ids = fileIds.map((row) => row.file_id);
-
-    const tx = this.db.transaction(() => {
-      // v4.5.4: Batch FTS deletion — collect all chunk IDs first, then delete in bulk
-      const chunkIds = selectChunkIds.all(...ids) as Array<{ chunk_id: string }>;
-      if (chunkIds.length > 0) {
-        const chunkIdList = chunkIds.map(c => c.chunk_id);
-        const ftsPlaceholders = chunkIdList.map(() => "?").join(", ");
-        this.db.prepare(`DELETE FROM chunk_fts WHERE chunk_id IN (${ftsPlaceholders})`).run(...chunkIdList);
-        this.db.prepare(`DELETE FROM chunk_semantic_fts WHERE chunk_id IN (${ftsPlaceholders})`).run(...chunkIdList);
+    this.db.transaction(() => {
+      this.linkLegacyFtsRows();
+      // File ownership cascades through chunks, FTS mappings, symbols and vectors.
+      for (let offset = 0; offset < relativePaths.length; offset += 500) {
+        const paths = relativePaths.slice(offset, offset + 500);
+        this.db.prepare(
+          `DELETE FROM file WHERE project_id = ? AND relative_path IN (${paths.map(() => "?").join(", ")})`,
+        ).run(projectId, ...paths);
       }
-
-      deleteImports.run(...ids);
-      deleteSymbols.run(...ids);
-      deleteUsages.run(...ids);
-      deleteChunks.run(...ids);
-      deleteFile.run(...ids);
-    });
-
-    tx();
+    }).immediate();
     // v4.5.7: surgically drop only the deleted files' vectors instead of wiping the cache.
     this.vectorStore.removeVectorCacheByPaths(projectId, relativePaths);
   }
@@ -222,7 +199,10 @@ export class SQLiteStore {
       }
     ).count;
 
-    this.db.prepare("DELETE FROM project WHERE project_id = ?").run(project.project_id);
+    this.db.transaction(() => {
+      this.linkLegacyFtsRows();
+      this.db.prepare("DELETE FROM project WHERE project_id = ?").run(project.project_id);
+    }).immediate();
     this.vectorStore.clearProjectVectorCache(project.project_id);
 
     return {
@@ -543,8 +523,94 @@ export class SQLiteStore {
     // v4.3.3: Git commit tracking for incremental indexing
     this.ensureColumn("project", "last_indexed_commit", "TEXT");
     this.db.prepare("DELETE FROM chunk_vector WHERE chunk_id IS NULL").run();
+    this.initializeFtsRows();
 
     this.logger.info("sqlite store initialized");
+  }
+
+  public initializeFtsRows(): void {
+    const exists = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunk_fts_rows'");
+    if (exists.get()) return;
+    this.db.transaction(() => {
+      if (exists.get()) return;
+      // The two FTS tables allocate rowids independently. Keep the mapping in
+      // the same transaction as the chunk, including deletes via foreign keys.
+      this.db.exec(`
+        CREATE TABLE chunk_fts_rows (
+          chunk_id TEXT PRIMARY KEY REFERENCES chunk(chunk_id) ON DELETE CASCADE,
+          lexical_rowid INTEGER,
+          semantic_rowid INTEGER,
+          pending INTEGER NOT NULL DEFAULT 1
+        ) WITHOUT ROWID;
+        CREATE INDEX idx_fts_pending ON chunk_fts_rows(chunk_id) WHERE pending = 1;
+        CREATE TRIGGER IF NOT EXISTS track_chunk_fts AFTER INSERT ON chunk BEGIN
+          INSERT INTO chunk_fts_rows(chunk_id) VALUES (NEW.chunk_id);
+        END;
+        CREATE TRIGGER delete_chunk_fts AFTER DELETE ON chunk_fts_rows BEGIN
+          DELETE FROM chunk_fts WHERE rowid = OLD.lexical_rowid AND chunk_id = OLD.chunk_id;
+          DELETE FROM chunk_semantic_fts WHERE rowid = OLD.semantic_rowid AND chunk_id = OLD.chunk_id;
+        END;
+        INSERT INTO chunk_fts_rows(chunk_id) SELECT chunk_id FROM chunk;
+      `);
+      this.linkLegacyFtsRows();
+    }).immediate();
+  }
+
+  private linkLegacyFtsRows(): void {
+    // A pre-upgrade stdio process may still be writing the same database.
+    // Normal writes clear pending before commit, so the fast path is an empty index lookup.
+    if (!this.db.prepare("SELECT 1 FROM chunk_fts_rows WHERE pending = 1 LIMIT 1").get()) return;
+    for (const [table, column] of [
+      ["chunk_fts", "lexical_rowid"],
+      ["chunk_semantic_fts", "semantic_rowid"],
+    ]) {
+      this.db.exec(`
+        INSERT INTO chunk_fts_rows(chunk_id, ${column})
+        SELECT chunk_id, rowid FROM ${table}
+        WHERE chunk_id IN (SELECT chunk_id FROM chunk_fts_rows WHERE pending = 1)
+        ORDER BY rowid
+        ON CONFLICT(chunk_id) DO UPDATE SET ${column} = excluded.${column}
+      `);
+    }
+    this.db.exec("UPDATE chunk_fts_rows SET pending = 0 WHERE pending = 1");
+  }
+
+  /** Explicit maintenance only. Do not hold a write lock during the scan. */
+  public removeOrphanedFtsRows(batchSize = 500): { lexical: number; semantic: number } {
+    if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
+      throw new RangeError("FTS cleanup batch size must be between 1 and 1000");
+    }
+    const clean = (table: "chunk_fts" | "chunk_semantic_fts"): number => {
+      // A re-created project may reuse a chunk ID. Remove an older copy only
+      // when the linked replacement actually exists. Recheck under the lock.
+      const column = table === "chunk_fts" ? "lexical_rowid" : "semantic_rowid";
+      const orphan = `(
+        NOT EXISTS (SELECT 1 FROM chunk c WHERE c.chunk_id = ${table}.chunk_id)
+        OR EXISTS (
+          SELECT 1 FROM chunk_fts_rows r
+          JOIN ${table} live ON live.rowid = r.${column} AND live.chunk_id = r.chunk_id
+          WHERE r.chunk_id = ${table}.chunk_id AND r.pending = 0 AND r.${column} != ${table}.rowid
+        )
+      )`;
+      const select = this.db.prepare(`
+        SELECT rowid FROM ${table} WHERE rowid > ? AND ${orphan} ORDER BY rowid LIMIT ?
+      `).pluck();
+      const remove = this.db.prepare(`DELETE FROM ${table} WHERE rowid = ? AND ${orphan}`);
+      const batch = this.db.transaction((ids: number[]) => {
+        let removed = 0;
+        for (const id of ids) removed += remove.run(id).changes;
+        return removed;
+      });
+      let cursor = Number.MIN_SAFE_INTEGER;
+      let removed = 0;
+      for (;;) {
+        const ids = select.all(cursor, batchSize) as number[];
+        if (ids.length === 0) return removed;
+        removed += batch.immediate(ids);
+        cursor = ids[ids.length - 1];
+      }
+    };
+    return { lexical: clean("chunk_fts"), semantic: clean("chunk_semantic_fts") };
   }
 
   public listProjectFiles(projectId: string): IndexedFileRecord[] {
@@ -636,47 +702,7 @@ export class SQLiteStore {
   }
 
   public recordIndexEvent(projectId: string, payload: IndexEventPayload): void {
-    const eventId = buildStableId([
-      projectId,
-      payload.createdAt,
-      String(payload.indexedFiles),
-      String(payload.scannedFiles),
-      String(payload.failedFiles.length),
-    ]);
-    const insertEvent = this.db.prepare(
-      `INSERT INTO index_event (
-         event_id, project_id, indexed_files, changed_files, deleted_files, chunk_count, scanned_files, metadata_json, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    const insertFailure = this.db.prepare(
-      `INSERT INTO index_event_failure (
-         failure_id, event_id, file_path, message
-       ) VALUES (?, ?, ?, ?)`,
-    );
-    const tx = this.db.transaction(() => {
-      insertEvent.run(
-        eventId,
-        projectId,
-        payload.indexedFiles,
-        payload.changedFiles,
-        payload.deletedFiles,
-        payload.chunkCount,
-        payload.scannedFiles,
-        JSON.stringify(payload.metadata),
-        payload.createdAt,
-      );
-
-      for (const failure of payload.failedFiles) {
-        insertFailure.run(
-          buildStableId([eventId, failure.filePath, failure.message]),
-          eventId,
-          failure.filePath,
-          failure.message,
-        );
-      }
-    });
-
-    tx();
+    this.db.transaction(() => insertIndexEvent(this.db, projectId, payload))();
     // v4.5.7: recording an index event is vector-irrelevant — cache invalidation is
     // handled surgically by reconcileVectorCacheAfterIndex / deleteFiles / writeChunkVectors.
   }
@@ -877,7 +903,7 @@ export class SQLiteStore {
       .all(projectId) as SymbolRow[];
   }
 
-  public resolveSymbolGraph(projectId: string, changedFileIds?: Set<string>): void {
+  public resolveSymbolGraph(projectId: string, changedFileIds?: Set<string>, maintenanceOwnerId?: string): void {
     const symbols = this.listProjectSymbols(projectId);
     const byCanonical = new Map<string, SymbolRow[]>();
     const byFullName = new Map<string, SymbolRow[]>();
@@ -970,8 +996,36 @@ export class SQLiteStore {
     }>;
 
     const aliasMapByFile = new Map<string, Map<string, SymbolRow[]>>();
-    const updateImportResolution = this.db.prepare("UPDATE import_alias SET resolved_symbol_id = ? WHERE import_id = ?");
-    const updateUsageResolution = this.db.prepare("UPDATE symbol_usage SET owner_symbol_id = ?, resolved_symbol_id = ? WHERE usage_id = ?");
+    const updateImportResolution = this.db.prepare(
+      "UPDATE import_alias SET resolved_symbol_id = ? WHERE import_id = ? AND resolved_symbol_id IS NOT ?",
+    );
+    const updateUsageResolution = this.db.prepare(`
+      UPDATE symbol_usage SET owner_symbol_id = ?, resolved_symbol_id = ?
+      WHERE usage_id = ? AND (owner_symbol_id IS NOT ? OR resolved_symbol_id IS NOT ?)
+    `);
+
+    // Resolving candidates can take minutes on large projects. Only hold the
+    // SQLite writer for a bounded set of updates, leaving gaps for the heartbeat.
+    const persistResolutions = <T>(
+      rows: T[],
+      statement: Database.Statement,
+      resolve: (row: T) => Array<string | null> | undefined,
+    ) => {
+      const write = this.db.transaction((updates: Array<Array<string | null>>) => {
+        if (maintenanceOwnerId !== undefined && this.getActiveIndexMaintenanceLease()?.ownerId !== maintenanceOwnerId) {
+          throw new Error("INDEX_MAINTENANCE_LEASE_LOST: symbol graph write stopped");
+        }
+        for (const params of updates) statement.run(...params);
+      });
+      for (let offset = 0; offset < rows.length; offset += GRAPH_WRITE_BATCH_SIZE) {
+        const updates: Array<Array<string | null>> = [];
+        for (const row of rows.slice(offset, offset + GRAPH_WRITE_BATCH_SIZE)) {
+          const params = resolve(row);
+          if (params) updates.push(params);
+        }
+        if (updates.length > 0) write.immediate(updates);
+      }
+    };
 
     const resolveRows = (
       candidateNames: string[],
@@ -1101,42 +1155,45 @@ export class SQLiteStore {
         .map((entry) => entry.row);
     };
 
-    const importTx = this.db.transaction(() => {
-      for (const row of importRows) {
-        const resolvedSourceModule = resolveImportSourceModule(row.relative_path, row.source_module, row.language);
-        let candidates: SymbolRow[] = [];
-        if (row.imported_name === "*") {
-          candidates = resolvedSourceModule ? [...(byModule.get(resolvedSourceModule) ?? [])] : [];
-        } else {
-          candidates = [
-            ...(resolvedSourceModule ? byModuleAndName.get(`${resolvedSourceModule}::${row.imported_name.toLowerCase()}`) ?? [] : []),
-            ...(resolvedSourceModule ? byFullName.get(`${resolvedSourceModule}.${row.imported_name}`.toLowerCase()) ?? [] : []),
-            ...(byName.get(row.imported_name.toLowerCase()) ?? []),
-          ];
-          if (candidates.length === 0 && resolvedSourceModule && row.language === "javascript" && row.imported_name === "default") {
-            candidates = [...(byModule.get(resolvedSourceModule) ?? [])].sort(
-              (left, right) =>
-                Number(Boolean(left.container_name)) - Number(Boolean(right.container_name)) ||
-                left.line - right.line ||
-                left.full_name.localeCompare(right.full_name),
-            );
-          }
-        }
-
-        const deduped = [...new Map(candidates.map((candidate) => [candidate.symbol_id, candidate])).values()];
-        const best = deduped[0];
-        updateImportResolution.run(row.imported_name === "*" ? null : best?.symbol_id ?? null, row.import_id);
-        if (deduped.length > 0) {
-          const aliases = aliasMapByFile.get(row.file_id) ?? new Map<string, SymbolRow[]>();
-          aliases.set(row.alias.toLowerCase(), deduped);
-          aliasMapByFile.set(row.file_id, aliases);
+    const importedValues = new Map<string, string>();
+    persistResolutions(importRows, updateImportResolution, (row) => {
+      const resolvedSourceModule = resolveImportSourceModule(row.relative_path, row.source_module, row.language);
+      if (row.language === "javascript" && row.imported_name !== "*" && resolvedSourceModule) {
+        importedValues.set(row.import_id, `${resolvedSourceModule}::${row.imported_name.toLowerCase()}`);
+      }
+      let candidates: SymbolRow[] = [];
+      if (row.imported_name === "*") {
+        candidates = resolvedSourceModule ? [...(byModule.get(resolvedSourceModule) ?? [])] : [];
+      } else {
+        candidates = [
+          ...(resolvedSourceModule ? byModuleAndName.get(`${resolvedSourceModule}::${row.imported_name.toLowerCase()}`) ?? [] : []),
+          ...(resolvedSourceModule ? byFullName.get(`${resolvedSourceModule}.${row.imported_name}`.toLowerCase()) ?? [] : []),
+          ...(byName.get(row.imported_name.toLowerCase()) ?? []),
+        ];
+        if (candidates.length === 0 && resolvedSourceModule && row.language === "javascript" && row.imported_name === "default") {
+          candidates = [...(byModule.get(resolvedSourceModule) ?? [])].sort(
+            (left, right) =>
+              Number(Boolean(left.container_name)) - Number(Boolean(right.container_name)) ||
+              left.line - right.line ||
+              left.full_name.localeCompare(right.full_name),
+          );
         }
       }
+
+      const deduped = [...new Map(candidates.map((candidate) => [candidate.symbol_id, candidate])).values()];
+      const resolvedId = row.imported_name === "*" ? null : deduped[0]?.symbol_id ?? null;
+      if (deduped.length > 0) {
+        const aliases = aliasMapByFile.get(row.file_id) ?? new Map<string, SymbolRow[]>();
+        aliases.set(row.alias.toLowerCase(), deduped);
+        aliasMapByFile.set(row.file_id, aliases);
+      }
+      return [resolvedId, row.import_id, resolvedId];
     });
 
-    importTx();
-
-    const exportedValueTypeRows = this.db
+    // The provider can be unchanged. Start with this project's JS files instead
+    // of letting SQLite scan usage_kind across every registered project.
+    const neededExports = new Set(importedValues.values());
+    const exportedValueTypeRows = neededExports.size === 0 ? [] : this.db
       .prepare(
         `SELECT
            su.file_id,
@@ -1144,8 +1201,8 @@ export class SQLiteStore {
            su.candidate_names,
            f.language,
            f.relative_path
-         FROM symbol_usage su
-         JOIN file f ON f.file_id = su.file_id
+         FROM file f
+         CROSS JOIN symbol_usage su INDEXED BY idx_symbol_usage_file_id ON f.file_id = su.file_id
          WHERE f.project_id = ?
            AND f.language = 'javascript'
            AND su.usage_kind = 'usage'
@@ -1161,6 +1218,8 @@ export class SQLiteStore {
 
     const exportedValueTypesByModuleAndName = new Map<string, SymbolRow[]>();
     for (const row of exportedValueTypeRows) {
+      const key = `${normalizeModulePath(row.relative_path)}::${row.raw_name.toLowerCase()}`;
+      if (!neededExports.has(key)) continue;
       const candidateNames = safeJsonParse<string[]>(row.candidate_names, [], this.logger, "symbol_usage.candidate_names");
       const exportedTypeNames = candidateNames
         .filter((candidate) => candidate.startsWith(JS_EXPORTED_VALUE_TYPE_CANDIDATE_PREFIX))
@@ -1181,38 +1240,25 @@ export class SQLiteStore {
         continue;
       }
 
-      exportedValueTypesByModuleAndName.set(
-        `${normalizeModulePath(row.relative_path)}::${row.raw_name.toLowerCase()}`,
-        resolvedTypes,
-      );
+      exportedValueTypesByModuleAndName.set(key, resolvedTypes);
     }
 
-    const exportedValueImportTx = this.db.transaction(() => {
-      for (const row of importRows) {
-        if (row.language !== "javascript" || row.imported_name === "*") {
-          continue;
-        }
-
-        const resolvedSourceModule = resolveImportSourceModule(row.relative_path, row.source_module, row.language);
-        if (!resolvedSourceModule) {
-          continue;
-        }
-
-        const resolvedTypes = exportedValueTypesByModuleAndName.get(`${resolvedSourceModule}::${row.imported_name.toLowerCase()}`);
-        if (!resolvedTypes || resolvedTypes.length === 0) {
-          continue;
-        }
-
-        const aliases = aliasMapByFile.get(row.file_id) ?? new Map<string, SymbolRow[]>();
-        const existing = aliases.get(row.alias.toLowerCase()) ?? [];
-        const merged = [...new Map([...resolvedTypes, ...existing].map((symbol) => [symbol.symbol_id, symbol])).values()];
-        aliases.set(row.alias.toLowerCase(), merged);
-        aliasMapByFile.set(row.file_id, aliases);
-        updateImportResolution.run(resolvedTypes[0]?.symbol_id ?? null, row.import_id);
+    persistResolutions(importRows, updateImportResolution, (row) => {
+      const key = importedValues.get(row.import_id);
+      if (!key) return;
+      const resolvedTypes = exportedValueTypesByModuleAndName.get(key);
+      if (!resolvedTypes || resolvedTypes.length === 0) {
+        return;
       }
-    });
 
-    exportedValueImportTx();
+      const aliases = aliasMapByFile.get(row.file_id) ?? new Map<string, SymbolRow[]>();
+      const existing = aliases.get(row.alias.toLowerCase()) ?? [];
+      const merged = [...new Map([...resolvedTypes, ...existing].map((symbol) => [symbol.symbol_id, symbol])).values()];
+      aliases.set(row.alias.toLowerCase(), merged);
+      aliasMapByFile.set(row.file_id, aliases);
+      const resolvedId = resolvedTypes[0].symbol_id;
+      return [resolvedId, row.import_id, resolvedId];
+    });
 
     const usageRows = this.db
       .prepare(
@@ -1255,20 +1301,18 @@ export class SQLiteStore {
       usage_id: string;
     }>;
 
-    const usageTx = this.db.transaction(() => {
-      for (const row of usageRows) {
-        const ownerSymbol = row.owner_symbol_name
-          ? (byFile.get(row.file_id) ?? []).find(
-              (symbol) => symbol.full_name === row.owner_symbol_name || symbol.canonical_name === row.owner_symbol_name,
-            )
-          : undefined;
-        const candidateNames = safeJsonParse<string[]>(row.candidate_names, [], this.logger, "symbol_usage.candidate_names");
-        const resolved = resolveRows([row.raw_name, ...candidateNames], row.file_id, row.relative_path, row.language, row.owner_symbol_name ?? undefined);
-        updateUsageResolution.run(ownerSymbol?.symbol_id ?? null, resolved[0]?.symbol_id ?? null, row.usage_id);
-      }
+    persistResolutions(usageRows, updateUsageResolution, (row) => {
+      const ownerSymbol = row.owner_symbol_name
+        ? (byFile.get(row.file_id) ?? []).find(
+            (symbol) => symbol.full_name === row.owner_symbol_name || symbol.canonical_name === row.owner_symbol_name,
+          )
+        : undefined;
+      const candidateNames = safeJsonParse<string[]>(row.candidate_names, [], this.logger, "symbol_usage.candidate_names");
+      const resolved = resolveRows([row.raw_name, ...candidateNames], row.file_id, row.relative_path, row.language, row.owner_symbol_name ?? undefined);
+      const ownerId = ownerSymbol?.symbol_id ?? null;
+      const resolvedId = resolved[0]?.symbol_id ?? null;
+      return [ownerId, resolvedId, row.usage_id, ownerId, resolvedId];
     });
-
-    usageTx();
   }
 
   public searchByPath(projectId: string, tokens: string[], limit: number, filters?: SearchFilters): SearchResult[] {
@@ -1751,51 +1795,43 @@ export class SQLiteStore {
   }
 
   public ensureSemanticIndex(projectId: string): void {
-    // v4.5.13: use NOT IN (single O(n) scan of FTS chunk_ids) instead of a LEFT JOIN
-    // on the UNINDEXED FTS column, which degenerates to an O(n²) per-row FTS scan and
-    // took ~120s on a 2k-chunk project on EVERY semantic query (returning 0 missing).
-    const rows = this.db
-      .prepare(
-        `SELECT
-           c.chunk_id,
-           c.content,
-           c.symbol_names,
-           f.language,
-           f.relative_path
-         FROM chunk c
-         JOIN file f ON f.file_id = c.file_id
-         WHERE f.project_id = ?
-           AND c.chunk_id NOT IN (SELECT chunk_id FROM chunk_semantic_fts)`,
-      )
-      .all(projectId) as Array<{
-      chunk_id: string;
-      content: string;
-      language: Language;
-      relative_path: string;
-      symbol_names: string;
-    }>;
+    const missing = this.db.prepare(`
+      SELECT c.chunk_id, c.content, c.symbol_names, f.language, f.relative_path
+      FROM file f
+      JOIN chunk c ON c.file_id = f.file_id
+      JOIN chunk_fts_rows r ON r.chunk_id = c.chunk_id
+      WHERE f.project_id = ?
+        AND NOT EXISTS (
+          SELECT 1 FROM chunk_semantic_fts s WHERE s.rowid = r.semantic_rowid AND s.chunk_id = c.chunk_id
+        )
+    `);
+    if (!missing.get(projectId)) return;
 
-    if (rows.length === 0) {
-      return;
-    }
-
-    const insertSemanticChunk = this.db.prepare(
-      `INSERT INTO chunk_semantic_fts (chunk_id, relative_path, language, semantic_text)
-       VALUES (?, ?, ?, ?)`,
+    const insert = this.db.prepare(
+      "INSERT INTO chunk_semantic_fts (chunk_id, relative_path, language, semantic_text) VALUES (?, ?, ?, ?)",
     );
-    const tx = this.db.transaction((missingRows: typeof rows) => {
-      for (const row of missingRows) {
+    const link = this.db.prepare("UPDATE chunk_fts_rows SET semantic_rowid = ? WHERE chunk_id = ?");
+    this.db.transaction(() => {
+      this.linkLegacyFtsRows();
+      // Recheck under the write lock: another worker may have repaired or replaced the chunks.
+      const rows = missing.all(projectId) as Array<{
+        chunk_id: string;
+        content: string;
+        language: Language;
+        relative_path: string;
+        symbol_names: string;
+      }>;
+      for (const row of rows) {
         const symbolNames = safeJsonParse<string[]>(row.symbol_names, [], this.logger, "chunk.symbol_names");
-        insertSemanticChunk.run(
+        const result = insert.run(
           row.chunk_id,
           row.relative_path,
           row.language,
           buildSemanticText(row.relative_path, row.content, symbolNames),
         );
+        link.run(result.lastInsertRowid, row.chunk_id);
       }
-    });
-
-    tx(rows);
+    }).immediate();
   }
 
   public searchBySemantic(projectId: string, semanticTerms: string[], limit: number, filters?: SearchFilters): SearchResult[] {
@@ -2061,7 +2097,16 @@ export class SQLiteStore {
 
     const remainingLimit = normalizedLimit - matches.length;
     if (ftsQuery && remainingLimit > 0) {
-      // Keep bounded routes as the outer loop so SQLite applies rowid + MATCH before generating snippets.
+      // A rare mixed term can otherwise fall below a project's quota when a
+      // generic query prefix repeats many times in higher-ranked chunks.
+      const mixedQuery = buildFtsQuery(routeTerms.filter((term) =>
+        /[a-z0-9]/i.test(term) && CJK_PATTERN.test(term) && ftsQuery.includes(term + "*"),
+      ));
+      const mixedPriority = mixedQuery && mixedQuery !== ftsQuery
+        ? "chunk_fts.rowid IN (SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ?) DESC, "
+        : "";
+      // Run the highlight MATCH once. Driving it from each route would reopen
+      // the FTS prefix cursors up to 500 times for a broad business query.
       const rows = this.db
         .prepare(
           `WITH project_ranked_routes AS (
@@ -2072,7 +2117,7 @@ export class SQLiteStore {
                chunk_fts.rank AS raw_score,
                ROW_NUMBER() OVER (
                  PARTITION BY p.project_id
-                 ORDER BY chunk_fts.rank ASC, chunk_fts.rowid ASC
+                 ORDER BY ${mixedPriority}chunk_fts.rank ASC, chunk_fts.rowid ASC
                ) AS project_rank
              FROM chunk_fts
              JOIN chunk c ON c.chunk_id = chunk_fts.chunk_id
@@ -2103,13 +2148,13 @@ export class SQLiteStore {
              highlight(chunk_fts, 3, char(1), char(2)) AS highlighted_content,
              highlight(chunk_fts, 4, char(1), char(2)) AS highlighted_symbols,
              routes.raw_score
-           FROM bounded_routes routes
-           CROSS JOIN chunk_fts
-           WHERE chunk_fts.rowid = routes.fts_rowid
-             AND chunk_fts MATCH ?
+           FROM chunk_fts
+           CROSS JOIN bounded_routes routes ON routes.fts_rowid = chunk_fts.rowid
+           WHERE chunk_fts MATCH ?
            ORDER BY routes.project_rank ASC, routes.raw_score ASC, routes.project_root_path ASC, chunk_fts.relative_path ASC`,
         )
         .all(
+          ...(mixedPriority ? [mixedQuery] : []),
           ...excludedRoots,
           ftsQuery,
           MAX_PROJECT_ROUTE_MATCHES_PER_PROJECT,
@@ -2232,43 +2277,10 @@ export class SQLiteStore {
       const versionRow = this.db
         .prepare("SELECT index_version FROM project WHERE project_id = ?")
         .get(projectId) as { index_version: number } | undefined;
-      const eventId = buildStableId([
-        projectId,
-        payload.event.createdAt,
-        String(payload.event.indexedFiles),
-        String(payload.event.scannedFiles),
-        String(payload.event.failedFiles.length),
-      ]);
-      this.db
-        .prepare(
-          `INSERT INTO index_event (
-             event_id, project_id, indexed_files, changed_files, deleted_files, chunk_count, scanned_files, metadata_json, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          eventId,
-          projectId,
-          payload.event.indexedFiles,
-          payload.event.changedFiles,
-          payload.event.deletedFiles,
-          payload.event.chunkCount,
-          payload.event.scannedFiles,
-          JSON.stringify({ ...payload.event.metadata, timings: payload.timing.baseTimings }),
-          payload.event.createdAt,
-        );
-
-      const insertFailure = this.db.prepare(
-        `INSERT INTO index_event_failure (failure_id, event_id, file_path, message)
-         VALUES (?, ?, ?, ?)`,
-      );
-      for (const failure of payload.event.failedFiles) {
-        insertFailure.run(
-          buildStableId([eventId, failure.filePath, failure.message]),
-          eventId,
-          failure.filePath,
-          failure.message,
-        );
-      }
+      const eventId = insertIndexEvent(this.db, projectId, {
+        ...payload.event,
+        metadata: { ...payload.event.metadata, timings: payload.timing.baseTimings },
+      });
 
       const timingCapturedAtMs = Date.now();
       const finalizeWriteMs = Math.max(1, timingCapturedAtMs - payload.timing.finalizeWriteStartedAtMs);
@@ -2312,157 +2324,9 @@ export class SQLiteStore {
     usages: SymbolUsageInfo[],
     indexedAt: string,
   ): void {
-    const deleteChunkFts = this.db.prepare("DELETE FROM chunk_fts WHERE chunk_id = ?");
-    const deleteChunkSemanticFts = this.db.prepare("DELETE FROM chunk_semantic_fts WHERE chunk_id = ?");
-    const deleteImports = this.db.prepare("DELETE FROM import_alias WHERE file_id = ?");
-    const deleteSymbols = this.db.prepare("DELETE FROM symbol WHERE file_id = ?");
-    const deleteUsages = this.db.prepare("DELETE FROM symbol_usage WHERE file_id = ?");
-    const selectChunkIds = this.db.prepare("SELECT chunk_id FROM chunk WHERE file_id = ?");
-    const deleteChunks = this.db.prepare("DELETE FROM chunk WHERE file_id = ?");
-    const upsertFile = this.db.prepare(
-      `INSERT INTO file (
-        file_id, project_id, relative_path, language, size, mtime_ms, sha256, encoding, line_count, indexed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(file_id) DO UPDATE SET
-        language = excluded.language,
-        size = excluded.size,
-        mtime_ms = excluded.mtime_ms,
-        sha256 = excluded.sha256,
-        encoding = excluded.encoding,
-        line_count = excluded.line_count,
-        indexed_at = excluded.indexed_at`,
-    );
-    const insertChunk = this.db.prepare(
-      `INSERT INTO chunk (chunk_id, file_id, start_line, end_line, content, symbol_names)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    );
-    const insertChunkFts = this.db.prepare(
-      `INSERT INTO chunk_fts (chunk_id, relative_path, language, content, symbol_names)
-       VALUES (?, ?, ?, ?, ?)`,
-    );
-    const insertChunkSemanticFts = this.db.prepare(
-      `INSERT INTO chunk_semantic_fts (chunk_id, relative_path, language, semantic_text)
-       VALUES (?, ?, ?, ?)`,
-    );
-    const insertSymbol = this.db.prepare(
-      `INSERT INTO symbol (symbol_id, file_id, name, full_name, canonical_name, container_name, module_path, kind, line, signature)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    const insertImport = this.db.prepare(
-      `INSERT INTO import_alias (import_id, file_id, alias, imported_name, source_module, line, resolved_symbol_id)
-       VALUES (?, ?, ?, ?, ?, ?, NULL)`,
-    );
-    const insertUsage = this.db.prepare(
-      `INSERT INTO symbol_usage (usage_id, file_id, owner_symbol_id, owner_symbol_name, raw_name, candidate_names, usage_kind, line, resolved_symbol_id)
-       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, NULL)`,
-    );
-
-    const tx = this.db.transaction(() => {
-      const oldChunkIds = selectChunkIds.all(indexedFile.fileId) as Array<{ chunk_id: string }>;
-      for (const chunkId of oldChunkIds) {
-        deleteChunkFts.run(chunkId.chunk_id);
-        deleteChunkSemanticFts.run(chunkId.chunk_id);
-      }
-
-      deleteImports.run(indexedFile.fileId);
-      deleteSymbols.run(indexedFile.fileId);
-      deleteUsages.run(indexedFile.fileId);
-      deleteChunks.run(indexedFile.fileId);
-
-      upsertFile.run(
-        indexedFile.fileId,
-        projectId,
-        indexedFile.relativePath,
-        indexedFile.language,
-        indexedFile.size,
-        indexedFile.mtimeMs,
-        indexedFile.sha256,
-        indexedFile.encoding,
-        indexedFile.lineCount,
-        indexedAt,
-      );
-
-      for (const chunk of chunks) {
-        insertChunk.run(
-          chunk.chunkId,
-          chunk.fileId,
-          chunk.startLine,
-          chunk.endLine,
-          chunk.content,
-          JSON.stringify(chunk.symbolNames),
-        );
-        insertChunkFts.run(
-          chunk.chunkId,
-          indexedFile.relativePath,
-          indexedFile.language,
-          chunk.content,
-          chunk.symbolNames.join(" "),
-        );
-        // v4.4.0: Pass chunk-scoped symbols for Chinese semantic label generation
-        const chunkSymbols = symbols.filter(s => s.line >= chunk.startLine && s.line <= chunk.endLine);
-        insertChunkSemanticFts.run(
-          chunk.chunkId,
-          indexedFile.relativePath,
-          indexedFile.language,
-          buildSemanticText(indexedFile.relativePath, chunk.content, chunk.symbolNames, chunkSymbols),
-        );
-      }
-
-      for (const symbol of symbols) {
-        insertSymbol.run(
-          symbol.symbolId,
-          symbol.fileId,
-          symbol.name,
-          symbol.fullName,
-          symbol.canonicalName ?? null,
-          symbol.containerName ?? null,
-          symbol.modulePath ?? null,
-          symbol.kind,
-          symbol.line,
-          symbol.signature,
-        );
-      }
-
-      for (const [index, imported] of imports.entries()) {
-        insertImport.run(
-          buildStableId([indexedFile.fileId, String(index), imported.alias, imported.importedName, imported.sourceModule, String(imported.line)]),
-          indexedFile.fileId,
-          imported.alias,
-          imported.importedName,
-          imported.sourceModule,
-          imported.line,
-        );
-      }
-
-      for (const [index, usage] of usages.entries()) {
-        insertUsage.run(
-          buildStableId([
-            indexedFile.fileId,
-            String(index),
-            usage.ownerSymbol ?? "",
-            usage.rawName,
-            usage.kind,
-            String(usage.line),
-            JSON.stringify(usage.candidateNames),
-          ]),
-          indexedFile.fileId,
-          usage.ownerSymbol ?? null,
-          usage.rawName,
-          JSON.stringify(usage.candidateNames),
-          usage.kind,
-          usage.line,
-        );
-      }
-    });
-
-    tx();
+    this.writeFileIndexBatch(projectId, [{ indexedFile, chunks, symbols, imports, usages }], indexedAt);
   }
 
-  /**
-   * v4.3.1: Batch write multiple files in a single transaction
-   * - Reduces transaction overhead by ~80%
-   * - Eliminates database lock contention
-   */
   public writeFileIndexBatch(
     projectId: string,
     files: Array<{
@@ -2481,7 +2345,6 @@ export class SQLiteStore {
     const deleteImports = this.db.prepare("DELETE FROM import_alias WHERE file_id = ?");
     const deleteSymbols = this.db.prepare("DELETE FROM symbol WHERE file_id = ?");
     const deleteUsages = this.db.prepare("DELETE FROM symbol_usage WHERE file_id = ?");
-    const selectChunkIds = this.db.prepare("SELECT chunk_id FROM chunk WHERE file_id = ?");
     const deleteChunks = this.db.prepare("DELETE FROM chunk WHERE file_id = ?");
     const upsertFile = this.db.prepare(
       `INSERT INTO file (
@@ -2508,6 +2371,9 @@ export class SQLiteStore {
       `INSERT INTO chunk_semantic_fts (chunk_id, relative_path, language, semantic_text)
        VALUES (?, ?, ?, ?)`,
     );
+    const linkFts = this.db.prepare(
+      "UPDATE chunk_fts_rows SET lexical_rowid = ?, semantic_rowid = ?, pending = 0 WHERE chunk_id = ?",
+    );
     const insertSymbol = this.db.prepare(
       `INSERT INTO symbol (symbol_id, file_id, name, full_name, canonical_name, container_name, module_path, kind, line, signature)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -2522,16 +2388,8 @@ export class SQLiteStore {
     );
 
     const tx = this.db.transaction(() => {
+      this.linkLegacyFtsRows();
       for (const { indexedFile, chunks, symbols, imports, usages } of files) {
-        // Delete old data
-        const oldChunkIds = selectChunkIds.all(indexedFile.fileId) as Array<{ chunk_id: string }>;
-        if (oldChunkIds.length > 0) {
-          const chunkIds = oldChunkIds.map((chunk) => chunk.chunk_id);
-          const placeholders = chunkIds.map(() => "?").join(", ");
-          this.db.prepare(`DELETE FROM chunk_fts WHERE chunk_id IN (${placeholders})`).run(...chunkIds);
-          this.db.prepare(`DELETE FROM chunk_semantic_fts WHERE chunk_id IN (${placeholders})`).run(...chunkIds);
-        }
-
         deleteImports.run(indexedFile.fileId);
         deleteSymbols.run(indexedFile.fileId);
         deleteUsages.run(indexedFile.fileId);
@@ -2561,7 +2419,7 @@ export class SQLiteStore {
             chunk.content,
             JSON.stringify(chunk.symbolNames),
           );
-          insertChunkFts.run(
+          const lexical = insertChunkFts.run(
             chunk.chunkId,
             indexedFile.relativePath,
             indexedFile.language,
@@ -2570,12 +2428,13 @@ export class SQLiteStore {
           );
           // v4.4.0: Pass chunk-scoped symbols for Chinese semantic label generation
           const chunkSymbols = symbols.filter(s => s.line >= chunk.startLine && s.line <= chunk.endLine);
-          insertChunkSemanticFts.run(
+          const semantic = insertChunkSemanticFts.run(
             chunk.chunkId,
             indexedFile.relativePath,
             indexedFile.language,
             buildSemanticText(indexedFile.relativePath, chunk.content, chunk.symbolNames, chunkSymbols),
           );
+          linkFts.run(lexical.lastInsertRowid, semantic.lastInsertRowid, chunk.chunkId);
         }
 
         // Insert symbols
@@ -2629,7 +2488,7 @@ export class SQLiteStore {
       }
     });
 
-    tx();
+    tx.immediate();
   }
 
   public writeChunkVectors(

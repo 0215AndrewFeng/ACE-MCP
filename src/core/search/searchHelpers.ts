@@ -154,23 +154,28 @@ export async function expandResultSnippets(
   results: SearchResult[],
   includeContextLines: number,
 ): Promise<SearchResult[]> {
-  if (includeContextLines === DEFAULT_INCLUDE_CONTEXT_LINES) {
-    return results;
-  }
-
+  const noContext = includeContextLines === DEFAULT_INCLUDE_CONTEXT_LINES;
   return Promise.all(
     results.map(async (result) => {
+      // Symbol matches start at the declaration, but SQLite supplies the
+      // containing chunk, which may also include earlier lines.
+      if (noContext && (!result.symbol || result.startLine === 1)) return result;
       const snippet = await readFileSnippet(
         projectRootPath,
         result.filePath,
         result.startLine - includeContextLines,
         result.endLine + includeContextLines,
-      );
+      ).catch((error: unknown) => {
+        if (noContext) return undefined;
+        throw error;
+      });
+      // Keep the indexed text for missing files or non-UTF-8 source.
+      if (!snippet || (noContext && snippet.snippet.includes("\uFFFD"))) return result;
 
       return {
         ...result,
         endLine: snippet.endLine,
-        snippet: snippet.snippet,
+        snippet: noContext ? clampSnippet(snippet.snippet) : snippet.snippet,
         startLine: snippet.startLine,
       };
     }),

@@ -4,9 +4,30 @@
  */
 
 import { execFile } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+
+import { normalizeAbsolutePath } from "./pathNormalizer.js";
+
+/** Recognize Git's linked checkout layout without guessing from the directory name. */
+export async function linkedWorktreeMainRoot(root: string): Promise<string | undefined> {
+  const marker = path.join(root, ".git");
+  try {
+    const info = await lstat(marker);
+    if (!info.isFile() || info.size > 4096) return undefined;
+    const match = /^gitdir: (.+)$/u.exec((await readFile(marker, "utf8")).trim());
+    if (!match) return undefined;
+    const worktrees = path.dirname(path.resolve(root, match[1]));
+    const git = path.dirname(worktrees);
+    if (path.basename(worktrees) === "worktrees" && path.basename(git) === ".git") {
+      return normalizeAbsolutePath(path.dirname(git));
+    }
+  } catch {
+    // Non-Git, inaccessible or transient checkouts remain independent candidates.
+  }
+  return undefined;
+}
 
 const execFileAsync = promisify(execFile);
 

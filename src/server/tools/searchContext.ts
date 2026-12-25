@@ -29,9 +29,11 @@ export function registerSearchContextTool(server: McpServer, dependencies: ToolD
           pathPrefix,
         },
         resultMode,
+        indexResult,
       );
 
       // v4.3.7: Optional LLM reranker
+      let results = response.results;
       let rerankerMs = 0;
       let usedLlmReranker = false;
       if (enableReranker && dependencies.settings.enableLlmReranker && dependencies.llmClient.isConfigured() && response.results.length > 3) {
@@ -45,7 +47,7 @@ export function registerSearchContextTool(server: McpServer, dependencies: ToolD
             dependencies.settings.llmRerankerMaxCandidates,
           );
           if (rerankerResult.usedLlm) {
-            response.results = rerankerResult.rerankedResults;
+            results = rerankerResult.rerankedResults;
             usedLlmReranker = true;
           }
           rerankerMs = Date.now() - rerankerStart;
@@ -66,9 +68,6 @@ export function registerSearchContextTool(server: McpServer, dependencies: ToolD
         timings: indexResult.timings,
         vectorIndex: indexResult.vectorIndex,
       };
-      response.indexing = indexSync;
-      response.stats.indexedFiles = indexResult.indexedFiles;
-      response.stats.scannedFiles = indexResult.scannedFiles;
       const projectStats = dependencies.store.getProjectStats(indexResult.projectRootPath);
       const payload = buildEnvelope(
         {
@@ -89,7 +88,7 @@ export function registerSearchContextTool(server: McpServer, dependencies: ToolD
           projectRootPath: response.projectRootPath,
           query: response.query,
           resultMode: response.resultMode,
-          results: response.results,
+          results,
         },
         {
           indexSync,

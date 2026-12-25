@@ -27,5 +27,22 @@
         }
       ]
     }
-  ]
+  ],
+  "routing": {
+    "minPassRate": 1,
+    "cases": [
+      {
+        "name": "route an exact symbol",
+        "query": "evaluateSearchQuality",
+        "expectedDecision": "single",
+        "expectedProjects": ["/absolute/path/to/your/project"]
+      },
+      {
+        "name": "abstain on generic terms",
+        "query": "service controller",
+        "expectedDecision": "abstain",
+        "expectedProjects": []
+      }
+    ]
+  }
 }

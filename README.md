@@ -4,7 +4,7 @@
 
 本地代码搜索 `MCP Server`，面向 `Java`、`JavaScript/TypeScript`、`.NET/C#`、`Python` 项目，支持本地扫描、增量索引、全文/符号/路径搜索，并通过标准 `MCP` 协议把结果提供给 AI 客户端。
 
-当前版本：`v4.10.10`
+当前版本：`v4.10.11`
 
 更新日志见 [`CHANGELOG.md`](./CHANGELOG.md)。
 
@@ -36,8 +36,10 @@
 - 自动识别项目：Web 搜索和智能问答默认根据问题关键词路由到已索引项目，高置信结果自动继续，多个候选或证据不足时停止并展示状态；现有项目摘要作为附加项目级路由证据，复用 `architecture`、模块描述、模块路径和 `keySymbols`，按摘要文件 `mtime` 缓存刷新；摘要缺失或损坏时回退到代码/符号路由。候选召回按项目公平配额，项目内重复证据按边际递减计分；混合 ASCII/CJK 业务词保持完整，精确证据可结合仓库名锚点召回同族项目，避免通用词、复制枚举或测试夹具主导归属；手动选择项目仍可覆盖自动路由
 - 有界路由证据：SQLite 直接返回 FTS 高亮推导出的 `matchedTerms`，关键词覆盖不再从截断 snippet 或子串反推；查询最长 4096 字符，最多传递 32 个 route terms 和 16 个 identifiers（单项最长 120 字符），每项目最多召回 20 条原始证据、输出 5 条证据，每条匹配文本最多 4096 字符
 - 父子项目自动维护：自动索引跳过拥有两个及以上已登记后代项目的聚合父目录，避免父子重复扫描；删除项目后立即刷新 ownership，并用单调 sequence 防止较早的异步刷新覆盖新拓扑；单一嵌套子项目和显式父目录索引仍按原行为工作
-- Git clean fast path：周期校准仅在 watcher 活跃且干净、Git 状态与 HEAD 读取可靠、没有失败或在途任务时跳过文件收集；启动、脏工作区和任何不可靠状态仍走保守增量路径
-- Git dirty 稳定增量：dirty 和 untracked 路径仍经过已有文件指纹校验，长期未提交但内容未再变化的文件不会在每次周期校准中重复重建；新增文件和真实指纹变化仍会正常索引
+- Git clean fast path 适用于活跃 watcher 和 `periodic-only` 项目。Git 可靠、HEAD 和索引快照一致且没有挂起变更时，最多连续跳过五轮文件收集，第六轮复核文件清单。启动、显式索引和失败恢复仍按原有流程执行。
+- Git dirty 稳定增量会逐轮核对文件路径、修改时间、大小和项目标记。清单无变化就跳过索引准备和写库。`/health` 的 `maintenanceQueue.skippedUnchanged` 给出本轮跳过的项目数，已计入 `completed`。
+- 自动路由会优先保留混合中英文业务词的直接命中。Git 主工作区已覆盖关联 worktree 的全部命中文件、符号和词项时，只展示主工作区。分支独有命中仍可参与路由，手动指定 worktree 不受影响。
+- 搜索结果缓存按索引版本、检索参数、上下文行数和预算隔离。策略报错或超时的结果不会写入缓存，非向量查询跳过向量覆盖统计。
 - 跨进程索引写入协调：Web startup/periodic catch-up 和 watcher 自动索引持有可续租 maintenance lease；stdio MCP freshness 在有效 lease 期间直接复用最后成功索引，Web owner 异常退出或 lease 过期后恢复按需索引
 - 有限 SQLite search worker pool：一次 worker 请求合并 lexical、semantic FTS、unicode、symbol、path 和 identifier boost 候选，默认 2 个 reader、最多排队 64 个请求，并以 5 秒总 deadline 和显式 503 overload/timeout 保护服务
 - watcher 资源预算：自动维护默认只保留 8 个 root-only watcher，超额项目降级为 `periodic-only` 并继续参加 startup/periodic reconciliation；创建失败采用有界退避、重试上限和全局熔断，避免 `EMFILE` 热循环
@@ -60,6 +62,7 @@
 - **代码引用高亮**：`[N]` 引用可点击跳转到对应源码卡片
 - **思考过程展示**：DeepSeek 模型的 reasoning_content 实时显示
 - **代码摘要生成**：自动生成项目架构概览和模块摘要，使用真实索引符号填充 `keySymbols`；`generate_summary` 和 Web API 支持 `force: true` 跳过旧模块缓存并完整重生成
+- 普通摘要刷新时会重试失败或空白的模块，复用未变更的有效模块。模块删除或架构摘要失效会触发架构重算。路由忽略失败占位文本，仍使用有效符号。
 - **业务流程图**：问答涉及业务流程/处理逻辑时，答案末尾自动追加 Mermaid 流程图（`flowchart TD`）并渲染为可视化图表
 - **流程图/调用链图导出**：渲染后的图可一键下载 PNG、下载 SVG 或复制 Mermaid 源码
 
@@ -107,17 +110,17 @@ ACE_MCP_WEB_PORT=9000 ace-mcp-web
 
 ### tgz 全局安装
 
-从 v4.10.10 Gitee Release 下载 `ace-mcp-4.10.10.tgz` 安装：
+从 v4.10.11 Gitee Release 下载 `ace-mcp-4.10.11.tgz` 安装：
 
 ```bash
-npm install -g ./ace-mcp-4.10.10.tgz
+npm install -g ./ace-mcp-4.10.11.tgz
 ace-mcp-web
 ```
 
 Windows PowerShell：
 
 ```powershell
-npm install -g .\ace-mcp-4.10.10.tgz
+npm install -g .\ace-mcp-4.10.11.tgz
 ace-mcp-web
 ```
 
@@ -126,13 +129,13 @@ ace-mcp-web
 适合首次安装或不熟悉 npm 的用户。脚本会检查 Node.js/npm，缺失时会尝试用 Homebrew 安装 Node.js 22，然后下载 Gitee Release 的 tgz 包并全局安装：
 
 ```bash
-bash -c "$(curl -fsSL https://gitee.com/AndrewFengCode/ace-mcp/raw/v4.10.10/scripts/install-macos.sh)"
+bash -c "$(curl -fsSL https://gitee.com/AndrewFengCode/ace-mcp/raw/v4.10.11/scripts/install-macos.sh)"
 ```
 
 安装指定版本：
 
 ```bash
-ACE_MCP_VERSION=4.10.10 bash -c "$(curl -fsSL https://gitee.com/AndrewFengCode/ace-mcp/raw/v4.10.10/scripts/install-macos.sh)"
+ACE_MCP_VERSION=4.10.11 bash -c "$(curl -fsSL https://gitee.com/AndrewFengCode/ace-mcp/raw/v4.10.11/scripts/install-macos.sh)"
 ```
 
 安装完成后启动 Web 面板：
@@ -162,8 +165,8 @@ npm --version
 使用 Gitee Release 的 tgz 包：
 
 ```bash
-curl -LO https://gitee.com/AndrewFengCode/ace-mcp/releases/download/v4.10.10/ace-mcp-4.10.10.tgz
-npm install -g ./ace-mcp-4.10.10.tgz
+curl -LO https://gitee.com/AndrewFengCode/ace-mcp/releases/download/v4.10.11/ace-mcp-4.10.11.tgz
+npm install -g ./ace-mcp-4.10.11.tgz
 ace-mcp --version
 ace-mcp-web
 ```
@@ -187,7 +190,7 @@ npm install
 
 ### Windows zip 安装
 
-v4.10.10 Windows ZIP 尚待在 Windows x64 + Node.js 22 主机上构建和验证。产物补齐并发布后，下载 `ace-mcp-v4.10.10-win-x64.zip`，解压后双击 `start-web.cmd`，然后访问 <http://127.0.0.1:8787/>：
+v4.10.11 Windows ZIP 尚待在 Windows x64 + Node.js 22 主机上构建和验证。产物补齐并发布后，下载 `ace-mcp-v4.10.11-win-x64.zip`，解压后双击 `start-web.cmd`，然后访问 <http://127.0.0.1:8787/>：
 
 ```cmd
 start-web.cmd
@@ -201,7 +204,7 @@ MCP 客户端直接配置解压目录内的 `ace-mcp.cmd` 绝对路径，不再�
 {
   "mcpServers": {
     "ace-mcp": {
-      "command": "C:\\Tools\\ace-mcp-v4.10.10-win-x64\\ace-mcp.cmd"
+      "command": "C:\\Tools\\ace-mcp-v4.10.11-win-x64\\ace-mcp.cmd"
     }
   }
 }
@@ -261,7 +264,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-web.ps1 9000
 
 ```bash
 npm run release:pack
-npm install -g ./ace-mcp-4.10.10.tgz
+npm install -g ./ace-mcp-4.10.11.tgz
 ```
 
 `release:pack` 使用仓库内 `.npm-cache/`，避免本机全局 npm cache 权限问题影响打包。
@@ -272,7 +275,7 @@ Windows zip：
 npm run release:win
 ```
 
-`release:win` 必须在 Windows x64 + Node.js 22 上运行。它会把当前 `node.exe`、裁剪后的生产依赖和已加载验证的 `better-sqlite3` 原生二进制一起打入 ZIP；当前 Darwin 主机不能完成或替代这项验证，v4.10.10 Windows ZIP 尚未补齐。
+`release:win` 必须在 Windows x64 + Node.js 22 上运行。它会把当前 `node.exe`、裁剪后的生产依赖和已加载验证的 `better-sqlite3` 原生二进制一起打入 ZIP；当前 Darwin 主机不能完成或替代这项验证，v4.10.11 Windows ZIP 尚未补齐。
 
 安装包 smoke test：
 
@@ -305,13 +308,13 @@ npm run security:secrets
 完成 commit、tag、push 和跨平台产物验证后，可用以下命令发布 Gitee Release。命令会用 `GITEE_TOKEN` 调用 Gitee OpenAPI 创建/更新 Release、替换同名 tgz/Windows zip 附件，并在上传后自动执行下载链路验证：
 
 ```bash
-GITEE_TOKEN=<your-token> npm run release:publish -- --version 4.10.10
+GITEE_TOKEN=<your-token> npm run release:publish -- --version 4.10.11
 ```
 
 如需单独验证 tag、tgz、Windows zip 和 macOS 安装脚本下载链接：
 
 ```bash
-npm run release:verify-assets -- --version 4.10.10
+npm run release:verify-assets -- --version 4.10.11
 ```
 
 ## 本地运行
@@ -332,7 +335,34 @@ ace-mcp --doctor
 npm run build && npm test && npm run eval
 ```
 
-`npm run eval` 等价于 `node dist/index.js --eval eval-cases/golden.json`：对每个被测项目增量索引后跑 `evaluate_search_quality`，打印逐用例 PASS/FAIL 与汇总指标（passRate/top1/top5/MRR），任一用例不达 `minPassRate`（默认 1.0）即退出码 1。真实业务用例所在的 `eval-cases/` 已 gitignore，不会入库。
+`npm run eval` 等价于 `node dist/index.js --eval eval-cases/golden.json`。可以单独运行文件搜索或路由，也可以同时运行两组。真实业务用例所在的 `eval-cases/` 已被 Git 忽略。
+
+- `suites` 对每个被测项目按新鲜度策略检查索引，再执行文件搜索。用例至少指定 `expectedFiles` 或 `expectedTopFile`。文件组按 `minPassRate` 检查，输出 top1、top5 和 MRR。
+- `routing.cases` 在已登记的就绪项目中检查路由。用 `expectedDecision` 指定 `single`、`multiple` 或 `abstain`，`expectedProjects` 分别填写 1 个、2 到 3 个或 0 个绝对路径。决策和项目集合都相符才算通过。路由组按 `routing.minPassRate` 独立检查。
+- 两组阈值各自默认为 1。任一组低于阈值或用例配置无效时退出码为 1。
+
+### 无变化索引历史
+
+每个项目自动保留最近 100 条新写入的无变化成功记录。同毫秒的重复记录合并。文件变更、删除和失败记录全部保留。升级前已有历史仅在显式执行清理时处理。
+
+```bash
+npm run build
+npm run maintenance:history
+```
+
+默认只读预览本地索引库。核对候选数后，可用 `npm run maintenance:history -- --apply` 按相同保留规则处理存量，每批最多 500 条。中断后可重跑。此命令只处理索引事件，保留项目登记、索引内容、源码和工作树。SQLite 会复用空闲页，脚本不会执行 `VACUUM`。
+
+### 全文索引检查与清理
+
+```bash
+npm run maintenance:fts
+npm run build
+npm run maintenance:fts -- --apply
+```
+
+默认只读检查 `~/.ace-mcp/data/index.db`，分别报告两张 FTS 表的多余记录数（`excess`）和缺失代码块数（`missing`）。升级后首次初始化会在事务中为已有代码块建立两张表各自的行号映射。建议在空闲时运行，先重连仍在写入的旧版 MCP 客户端。
+
+`--apply` 分批删除无对应代码块或已有有效替代行的旧记录，保留项目登记、源码和 Git worktree。执行中断后可重跑。复查仍有差异时退出码为 1，缺失的代码块需对相关项目重新索引。SQLite 会复用释放的页，文件大小不一定立即缩小。
 
 ### 全库维护重索引
 
@@ -437,7 +467,7 @@ Windows 全局安装后，如果 MCP 宿主找不到 PATH 中的命令，可使�
     "ace-mcp": {
       "command": "node",
       "args": [
-        "/Users/fengandrew/code/ace-mcp/dist/index.js"
+        "/absolute/path/to/ace-mcp/dist/index.js"
       ]
     }
   }
@@ -452,7 +482,7 @@ Windows 全局安装后，如果 MCP 宿主找不到 PATH 中的命令，可使�
     "ace-mcp": {
       "command": "node",
       "args": [
-        "/Users/fengandrew/code/ace-mcp/dist/index.js",
+        "/absolute/path/to/ace-mcp/dist/index.js",
         "--web-port",
         "8787"
       ]
@@ -469,7 +499,7 @@ Windows 全局安装后，如果 MCP 宿主找不到 PATH 中的命令，可使�
     "ace-mcp": {
       "command": "node",
       "args": [
-        "/Users/fengandrew/code/ace-mcp/dist/index.js",
+        "/absolute/path/to/ace-mcp/dist/index.js",
         "--warm"
       ]
     }
@@ -658,7 +688,14 @@ Web 面板提供完整的可视化调试体验：
 
 ## 版本历史
 
-### v4.10.10（当前版本）
+### v4.10.11（当前版本）
+
+- **全文索引和写入**：分别跟踪词法与语义 FTS 的行号，减少文件替换和删除时的全表扫描。符号图按项目解析，维护任务按批次检查租约。
+- **搜索和路由**：修复不同上下文宽度之间的缓存串用、符号片段行号偏差和重复 worktree 证据。摘要刷新会重试失败或过期的内容。
+- **巡检和维护**：无变化项目可跳过重复准备。每个项目自动保留最近 100 条新写入的无变化成功事件，已有历史需手动处理。
+- **升级提示**：请先重连旧版 MCP 客户端，首次建立行号映射可能耗时。源码目录中的 `npm run maintenance:fts` 和 `npm run maintenance:history` 默认只读，确认检查结果后才按需追加 `-- --apply`。
+
+### v4.10.10
 
 - **真实关键符号枚举**：摘要生成和无名称过滤的 `list_symbols` 直接枚举索引定义，按文件路径和行号稳定排序，不再把 `*` 当成普通查询字符
 - **强制刷新**：MCP `generate_summary`、Web `/api/summary/generate` 和维护脚本均可显式强制刷新；强制任务重新生成全部模块和 architecture，普通任务仍按 content hash 增量复用
@@ -875,13 +912,13 @@ Web 面板提供完整的可视化调试体验：
 
 - **Vue Options API 状态字段符号**：`.vue` 的 `props` object/array 形式和 `data()` 返回对象字段会作为组件内 `property` 符号索引，例如 `Navbar.currentLang`、`Pagination.total`
 - **模板状态引用闭环**：模板中的 `v-model="currentLang"`、`:total="total"`、`{{ hidden }}` 等 ownerless usage 可解析回 `props/data` 定义，同时不会出现在 `find_callers`
-- **真实 Vue 2 项目验证**：`tc-flight-endorse-mng` 315 个文件索引成功，`Navbar.currentLang`、`Pagination.total`、`Pagination.hidden` 均可查定义与模板引用
+- **真实 Vue 2 项目验证**：315 个文件索引成功，`Navbar.currentLang`、`Pagination.total`、`Pagination.hidden` 均可查定义与模板引用
 
 ### v4.7.9
 
 - **Vue Options API 符号提取**：`.vue` 的 `export default { methods/computed/watch }` 成员和常见生命周期函数会作为组件内 `method` 符号索引，例如 `EndorseLookup.search`、`Navbar.changeLanguage`
 - **模板引用闭环**：模板中的 `@click="search"`、`@change="changeLanguage"` 等 ownerless usage 现在能稳定解析回 Options API 方法定义，同时仍不会把模板行注入 `find_callers`
-- **真实 Vue 2 项目验证**：`tc-flight-endorse-mng` 315 个文件索引成功，`src/views/endorse-lookup/index.vue` 的 `search` 和 `src/layout/components/Navbar.vue` 的 `changeLanguage` 均可查定义与模板引用
+- **真实 Vue 2 项目验证**：315 个文件索引成功，`src/views/endorse-lookup/index.vue` 的 `search` 和 `src/layout/components/Navbar.vue` 的 `changeLanguage` 均可查定义与模板引用
 
 ### v4.7.8
 
@@ -893,7 +930,7 @@ Web 面板提供完整的可视化调试体验：
 
 - **Vue 模板引用提取**：`.vue` 的 `<template>` 中组件标签、`@event` / `:prop` / `v-*` 指令表达式和 `{{ interpolation }}` 会作为 ownerless `usage` 写入，用于 `find_references` 与 RAG 召回
 - **Svelte markup 引用提取**：`.svelte` 的 markup 组件标签、`on:` / `bind:` / 普通 `{expression}` 和 `{#if}` 等块表达式会作为 usage 索引，并保留原始组件行号
-- **调用图噪音控制**：模板 usage 不设置 `ownerSymbol`，因此能被 reference 检索召回，但不会把模板行误注入 `find_callers`；真实 Vue 项目 `tc-flight-endorse-mng` 已验证模板事件引用可召回且 callers 不污染
+- **调用图噪音控制**：模板 usage 不设置 `ownerSymbol`，因此能被 reference 检索召回，但不会把模板行误注入 `find_callers`；真实 Vue 项目已验证模板事件引用可召回且 callers 不污染
 
 ### v4.7.6
 

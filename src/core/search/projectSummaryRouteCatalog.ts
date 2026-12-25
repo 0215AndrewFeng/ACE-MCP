@@ -3,6 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { MAX_PROJECT_ROUTE_TERM_LENGTH, type ProjectRouteMatch } from "../common/types.js";
+import { isUsableSummaryText } from "../summary/types.js";
 import { buildSemanticTerms } from "./semanticText.js";
 
 const SUMMARY_RELATIVE_PATH = ".ace-mcp/summaries/project-summary.json";
@@ -64,7 +65,9 @@ function buildSummaryRouteTerms(projectRootPath: string, summary: ProjectSummary
   const projectName = path.basename(projectRootPath);
   addExactTerm(exactTerms, projectName);
   remaining = appendBounded(parts, projectName, remaining);
-  remaining = appendBounded(parts, summary.architecture, remaining);
+  if (isUsableSummaryText(summary.architecture)) {
+    remaining = appendBounded(parts, summary.architecture, remaining);
+  }
 
   if (Array.isArray(summary.modules)) {
     for (const moduleValue of summary.modules.slice(0, MAX_SUMMARY_MODULES)) {
@@ -74,7 +77,9 @@ function buildSummaryRouteTerms(projectRootPath: string, summary: ProjectSummary
       const module = moduleValue as SummaryModuleInput;
       addExactTerm(exactTerms, module.path);
       remaining = appendBounded(parts, module.path, remaining);
-      remaining = appendBounded(parts, module.description, remaining);
+      if (isUsableSummaryText(module.description)) {
+        remaining = appendBounded(parts, module.description, remaining);
+      }
       if (Array.isArray(module.keySymbols)) {
         for (const symbol of module.keySymbols.slice(0, MAX_MODULE_KEY_SYMBOLS)) {
           addExactTerm(exactTerms, symbol);

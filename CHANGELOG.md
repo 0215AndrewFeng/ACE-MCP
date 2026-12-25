@@ -2,6 +2,25 @@
 
 本项目的重要版本变更记录如下。
 
+## [4.10.11] - 2026-12-26
+
+### 索引一致性与写入性能
+
+- 分别记录词法和语义 FTS 行号，修复文件替换、删除及项目重建时的残留记录，减少重复扫描。
+- 限定增量符号解析的项目范围，缩短写事务。维护任务串行交接租约，分批写入前核对所有权，无变化项目可跳过重复准备。
+- 每个项目自动保留最近 100 条新写入的无变化成功事件，保留变更、删除和失败记录。
+
+### 搜索、摘要与路由
+
+- 按上下文参数隔离搜索缓存，校正符号片段的起止行号。跨项目检索复用一次全文匹配结果，减少重复计算。
+- 修复中英文混合查询的候选遗漏和关联工作树重复计权。文件搜索与项目路由可分别设置评测通过率。
+- 普通摘要刷新会重试失败、缺失或过期的模块，并从项目摘要中移除已删除的模块。
+
+### 升级提示
+
+- 升级后请重连旧版 MCP 客户端。首次为已有索引建立行号映射可能耗时，建议安排在空闲时段。
+- 源码目录下的 `npm run maintenance:fts` 和 `npm run maintenance:history` 默认只读。检查结果后可按需追加 `-- --apply` 分批处理存量记录。
+
 ## [4.10.10] - 2026-08-28
 
 ### Summary key symbols and forced refresh
@@ -412,7 +431,7 @@
 - 状态字段使用组件限定全名，例如 `Navbar.currentLang`、`Pagination.total`、`Pagination.hidden`，可被 `find_definition` 和 symbol 搜索命中。
 - 模板 usage 继续保持 ownerless，因此 `v-model="currentLang"`、`:total="total"`、`{{ hidden }}` 等能被 `find_references` 召回，但不会污染 `find_callers`。
 - 新增 JavaScript adapter 与 workflow 回归测试，覆盖 props object/array、data return object、模板 reference 和 caller 噪音控制。
-- 使用真实 Vue 2 项目 `~/work/code/tc-flight-endorse-mng` 验证：315 个文件索引成功，`Navbar.currentLang`、`Pagination.total`、`Pagination.hidden` 均可查定义与模板引用，property 查询无模板 caller。
+- 使用真实 Vue 2 项目验证：315 个文件索引成功，`Navbar.currentLang`、`Pagination.total`、`Pagination.hidden` 均可查定义与模板引用，property 查询无模板 caller。
 - README、Windows README、release checklist 与发布契约测试更新到 v4.7.10。
 
 ## [4.7.9] - 2026-06-29
@@ -423,7 +442,7 @@
 - 组件名优先使用 Options API 的 `name` 字段，缺失时回退到 `.vue` 文件名；符号名形如 `EndorseLookup.search`、`Navbar.changeLanguage`。
 - 模板/markup usage 继续保持 ownerless，因此 `find_references` 能把 `@click="search"`、`@change="changeLanguage"` 解析回 Options API 方法定义，同时不把模板行注入 `find_callers`。
 - 新增 JavaScript adapter 与 workflow 回归测试，覆盖 Options API `methods/computed/watch/lifecycle`、模板引用解析和 caller 噪音控制。
-- 使用真实 Vue 2 项目 `~/work/code/tc-flight-endorse-mng` 验证：315 个文件索引成功，`src/views/endorse-lookup/index.vue` 的 `search` 和 `src/layout/components/Navbar.vue` 的 `changeLanguage` 均可查定义与模板引用，`mounted -> search` caller 可解析。
+- 使用真实 Vue 2 项目验证：315 个文件索引成功，`src/views/endorse-lookup/index.vue` 的 `search` 和 `src/layout/components/Navbar.vue` 的 `changeLanguage` 均可查定义与模板引用，`mounted -> search` caller 可解析。
 - README、Windows README、release checklist 与发布契约测试更新到 v4.7.9。
 
 ## [4.7.8] - 2026-06-26
@@ -443,7 +462,7 @@
 - `.svelte` markup 中的组件标签、`on:` / `bind:` / 普通 `{expression}` 和 `{#if}` 等块表达式会作为 `usage` 索引，保留原始 SFC 行号。
 - 模板/markup usage 不设置 `ownerSymbol`，因此 `find_references` 能召回模板引用，但不会污染 `find_callers` 调用图。
 - 新增 Vue/Svelte adapter 单测和 workflow 测试，覆盖 Vue 指令修饰符、小写注册组件、Svelte event/bind/brace 表达式，以及 reference 可查但 caller 不出现。
-- 使用真实 Vue 项目 `~/work/code/tc-flight-endorse-mng` 验证：315 个文件索引成功，`find-references toggleSideBar` 命中 `Navbar.vue` 模板事件，`find-callers toggleSideBar` 未产生模板 caller。
+- 使用真实 Vue 项目验证：315 个文件索引成功，`find-references toggleSideBar` 命中 `Navbar.vue` 模板事件，`find-callers toggleSideBar` 未产生模板 caller。
 - README、Windows README、release checklist 与发布契约测试更新到 v4.7.7。
 
 ## [4.7.6] - 2026-06-25

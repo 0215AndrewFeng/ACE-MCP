@@ -6,6 +6,7 @@ import type { Logger } from "../common/logger.js";
 import { AppError } from "../common/errors.js";
 import type { LlmClient } from "../llm/llmClient.js";
 import type { SQLiteStore } from "../storage/sqliteStore.js";
+import { ARCHITECTURE_FAILURE, isUsableSummaryText, MODULE_SUMMARY_FAILURE } from "./types.js";
 import type {
   ModuleRelationship,
   ModuleSummary,
@@ -52,9 +53,9 @@ export class SummaryGenerator {
     const force = options.force === true;
     const existingSummary = force ? null : await this.loadSummary(projectRootPath);
     const existingModuleMap = new Map<string, ModuleSummary>();
-    if (existingSummary) {
+    if (Array.isArray(existingSummary?.modules)) {
       for (const mod of existingSummary.modules) {
-        if (mod.contentHash) {
+        if (mod?.contentHash && isUsableSummaryText(mod.description) && Array.isArray(mod.keySymbols)) {
           existingModuleMap.set(mod.path, mod);
         }
       }
@@ -139,10 +140,13 @@ Respond with ONLY the description, no prefix or formatting.`;
 
         totalPrompt += result.usage.promptTokens;
         totalCompletion += result.usage.completionTokens;
+        if (!isUsableSummaryText(result.content)) {
+          throw new AppError("LLM_EMPTY_RESPONSE", "No usable module summary");
+        }
 
         modules.push({
           path: moduleName,
-          description: (result.content ?? "").trim(),
+          description: result.content.trim(),
           keySymbols: definitions.slice(0, 10).map((d) => d.fullName),
           fileCount: moduleFiles.length,
           contentHash,
@@ -151,10 +155,9 @@ Respond with ONLY the description, no prefix or formatting.`;
         this.logger.warn("Failed to summarize module", { moduleName, error: String(error) });
         modules.push({
           path: moduleName,
-          description: "(summary generation failed)",
+          description: MODULE_SUMMARY_FAILURE,
           keySymbols: definitions.slice(0, 10).map((d) => d.fullName),
           fileCount: moduleFiles.length,
-          contentHash,
         });
       }
     }
@@ -162,16 +165,14 @@ Respond with ONLY the description, no prefix or formatting.`;
     // 4. Relationship extraction is intentionally deferred until import graph data is available.
     const relationships: ModuleRelationship[] = [];
 
-    // 5. Generate architecture overview (only if modules changed or no existing)
+    // 5. Keep failed module descriptions out of the architecture prompt.
     const moduleOverview = modules
-      .map((m) => `- **${m.path}** (${m.fileCount} files): ${m.description}`)
+      .map((m) => `- **${m.path}** (${m.fileCount} files)${isUsableSummaryText(m.description) ? `: ${m.description}` : ""}`)
       .join("\n");
 
-    let architecture = "";
-    // v4.2.5: Only regenerate architecture if modules changed
-    const shouldRegenerateArchitecture = regeneratedModules > 0 || !existingSummary?.architecture;
-
-    if (shouldRegenerateArchitecture) {
+    let architecture = existingSummary?.architecture;
+    // A removed module produces no regeneration work for the remaining modules.
+    if (regeneratedModules > 0 || existingSummary?.modules.length !== modules.length || !isUsableSummaryText(architecture)) {
       try {
         const archResult = await this.llmClient.complete({
           messages: [
@@ -193,13 +194,15 @@ Include: overall purpose, key architectural patterns, module relationships, and 
 
         totalPrompt += archResult.usage.promptTokens;
         totalCompletion += archResult.usage.completionTokens;
-        architecture = (archResult.content ?? "").trim();
+        if (!isUsableSummaryText(archResult.content)) {
+          throw new AppError("LLM_EMPTY_RESPONSE", "No usable architecture overview");
+        }
+        architecture = archResult.content.trim();
       } catch (error) {
         this.logger.warn("Failed to generate architecture overview", { error: String(error) });
-        architecture = `# ${path.basename(projectRootPath)}\n\nArchitecture overview generation failed.\n\n## Modules\n\n${moduleOverview}`;
+        architecture = `# ${path.basename(projectRootPath)}\n\n${ARCHITECTURE_FAILURE}\n\n## Modules\n\n${moduleOverview}`;
       }
     } else {
-      architecture = existingSummary!.architecture;
       this.logger.debug("Reusing cached architecture overview");
     }
 

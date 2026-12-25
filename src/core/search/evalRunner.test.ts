@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { AppError } from "../common/errors.js";
 import type { SearchQualityEvaluation } from "../common/types.js";
 import { parseEvalConfig, runEval, summarizeEvaluations } from "./evalRunner.js";
+import type { ProjectRoutingCaseInput } from "./projectRouter.js";
 
 function evaluation(passed: number, total: number): SearchQualityEvaluation {
   return {
@@ -50,6 +51,65 @@ test("parseEvalConfig validates suites and applies defaults", () => {
 test("parseEvalConfig wraps invalid JSON and schema errors as AppError", () => {
   assert.throws(() => parseEvalConfig("{bad", "cases.json"), (error) => error instanceof AppError && error.code === "EVAL_FILE_INVALID");
   assert.throws(() => parseEvalConfig(JSON.stringify({ suites: [] }), "cases.json"), /failed validation/);
+});
+
+const route = { name: "route", query: "refund", expectedDecision: "single", expectedProjects: ["/tmp/project"] };
+
+test("eval rejects missing assertions, ambiguous routing expectations and empty suites", () => {
+  const parse = (value: unknown) => parseEvalConfig(JSON.stringify(value), "cases.json");
+  assert.throws(() => parse({ suites: [{ projectRootPath: "/tmp/project", cases: [{ name: "nothing", query: "refund" }] }] }), /failed validation/);
+  for (const invalid of [
+    { ...route, expectedDecision: "abstain" },
+    { ...route, expectedDecision: "multiple" },
+    { ...route, expectedDecision: "multiple", expectedProjects: ["/tmp/a", "/tmp/a/"] },
+    { ...route, expectedProjects: [] },
+    { ...route, expectedProjects: ["relative"] },
+    { ...route, expectedDecision: "invalid" },
+  ]) {
+    assert.throws(() => parse({ routing: { cases: [invalid] } }), /failed validation/);
+  }
+  assert.throws(() => parse({ routing: { cases: [] } }), /failed validation/);
+});
+
+test("routing failure cannot be masked by passing file cases or decision accuracy", async () => {
+  const config = parseEvalConfig(JSON.stringify({
+    minPassRate: 0.9,
+    suites: [{ cases: [{ name: "case", query: "refund", expectedTopFile: "a.ts" }], projectRootPath: "/tmp/project" }],
+    routing: { cases: [route] },
+  }), "cases.json");
+  const result = await runEval(config, {
+    ensureFreshIndex: async () => ({ projectRootPath: "/tmp/project" }),
+  } as never, { evaluateSearchQuality: async () => evaluation(100, 100) } as never, {
+    async evaluate(cases: ProjectRoutingCaseInput[]) {
+      return {
+        cases: [{ ...cases[0], actualDecision: "single", actualProjects: ["/tmp/other"], candidateProjects: ["/tmp/other"], passed: false }],
+        summary: { passed: 0, total: 1, passRate: 0, decisionAccuracy: 1, top1Accuracy: 0, recallAt3: 0, meanReciprocalRank: 0 },
+      };
+    },
+  });
+  assert.equal(result.passed, false);
+  assert.match(result.report, /Routing: 0\/1/);
+  assert.match(result.report, /\[FAIL\] route/);
+  assert.match(result.report, /\/tmp\/other/);
+  assert.match(result.report, /Overall: .*FAIL/);
+});
+
+test("routing-only evaluation supports abstention and its own minimum pass rate", async () => {
+  const config = parseEvalConfig(JSON.stringify({
+    routing: { minPassRate: 0.5, cases: [route, { ...route, name: "weak", expectedDecision: "abstain", expectedProjects: [] }] },
+  }), "cases.json");
+  await assert.rejects(runEval(config, {} as never, {} as never), /router/i);
+  const result = await runEval(config, {} as never, {} as never, {
+    async evaluate(cases) {
+      return {
+        cases: cases.map((input) => ({ ...input, actualDecision: "abstain", actualProjects: [], candidateProjects: [], passed: input.name === "weak" })),
+        summary: { passed: 1, total: 2, passRate: 0.5, decisionAccuracy: 0.5, top1Accuracy: 0, recallAt3: 0, meanReciprocalRank: 0 },
+      };
+    },
+  });
+  assert.equal(result.passed, true);
+  assert.equal(result.overallPassRate, 0.5);
+  assert.match(result.report, /\[PASS\] weak/);
 });
 
 test("summarizeEvaluations reports overall pass rate and failure details", () => {

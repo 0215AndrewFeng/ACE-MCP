@@ -1,17 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { unlinkSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 
 import { mapInBatches } from "../common/batch.js";
 import type { IndexProjectResult, Settings } from "../common/types.js";
+import { normalizeAbsolutePath } from "../project/pathNormalizer.js";
 import { InMemoryEmbeddingProvider } from "../search/embedding.js";
 import type { EmbeddingProvider } from "../search/embedding.js";
 import { SQLiteStore } from "../storage/sqliteStore.js";
 import { createTestProjectEnvironment } from "../../test/helpers.js";
+import { buildStableId } from "./fileFingerprint.js";
 import {
   createSynchronousIndexStorageWorker,
   IndexCoordinator,
@@ -152,9 +154,10 @@ async function createPeriodicReconcileFixture(options: {
   }
 
   const coordinator = new RecordingCoordinator(
-    { autoWatch: true, indexConcurrency: 1, watchReconcileSeconds: 0 } as unknown as Settings,
+    { autoWatch: true, excludePatterns: [], indexConcurrency: 1, textExtensions: [".ts"], watchReconcileSeconds: 0 } as unknown as Settings,
     {
-      getLastIndexedCommit: () => options.lastIndexedCommit === undefined ? "indexed-commit" : options.lastIndexedCommit,
+      getLastIndexedCommit: () => options.lastIndexedCommit === undefined ? "current-commit" : options.lastIndexedCommit,
+      getProjectByRoot: () => ({ index_version: 1, last_index_at: "indexed-at", status: "ready" }),
       latestIndexEventHasFailures: () => false,
       listProjects: () => [{ projectRootPath }],
     } as never,
@@ -192,8 +195,13 @@ async function createPeriodicReconcileFixture(options: {
       active: boolean;
       dirty: boolean;
       failureCount: number;
+      periodicSnapshot?: { cleanGit: boolean; fingerprint: string; indexedAt: string; indexVersion: number; skippedScans: number };
       processing: boolean;
     }>;
+  };
+  // RecordingCoordinator replaces the successful startup index that normally captures this snapshot.
+  internals.watchers.get(projectRootPath)!.periodicSnapshot = {
+    cleanGit: true, fingerprint: "previous-files", indexedAt: "indexed-at", indexVersion: 1, skippedScans: 0,
   };
 
   return {
@@ -1743,6 +1751,81 @@ test("periodic reconciliation skips a clean unchanged Git project before indexin
   }
 });
 
+test("periodic-only and unchanged dirty worktrees skip writes while edits, renames and reversions reconcile", async () => {
+  const environment = await createTestProjectEnvironment({ "source.ts": "export const value = 1;\n" });
+  const first = normalizeAbsolutePath(environment.projectRootPath);
+  const second = normalizeAbsolutePath(path.join(environment.tempDir, "worktree"));
+  const status = { ...cleanPeriodicGitStatus, changedFiles: ["source.ts"], untrackedFiles: [] as string[] };
+  const worker = createSynchronousIndexStorageWorker(environment.store);
+  const prepares: string[] = [];
+  const prepare = worker.prepareProjectIndex.bind(worker);
+  worker.prepareProjectIndex = async (...args) => {
+    prepares.push(normalizeAbsolutePath(args[1].rootPath));
+    return prepare(...args);
+  };
+  const coordinator = new IndexCoordinator(
+    { ...environment.settings, autoWatch: true, watchReconcileSeconds: 0 },
+    environment.store, { debug() {}, info() {}, warn() {} } as never,
+    environment.embeddingProvider, noOpWatchFactory, undefined,
+    async (root) => root === first ? status : cleanPeriodicGitStatus,
+    worker, { maxActiveWatchers: 1 },
+  );
+  const periodic = () => coordinator.reconcileWatchedProjects("periodic");
+  try {
+    await mkdir(second);
+    await writeFile(path.join(second, "source.ts"), "export const second = true;\n");
+    for (const root of [first, second]) {
+      environment.store.upsertProject(buildStableId([root]), cachedResult(root).project, "ready", new Date(0).toISOString());
+    }
+    await coordinator.startAutomaticUpdates();
+    await coordinator.reconcileWatchedProjects("startup");
+    assert.deepEqual(prepares.splice(0), [first, second]);
+    assert.equal(coordinator.getWatchStatuses()[1].coverage, "periodic-only");
+    const latestEvent = (root: string) => environment.store.getLatestIndexEvent(buildStableId([root]))?.createdAt;
+    const startupEvents = [latestEvent(first), latestEvent(second)];
+    await periodic();
+    await periodic();
+    assert.deepEqual(prepares, []);
+    assert.deepEqual([latestEvent(first), latestEvent(second)], startupEvents);
+    assert.equal(coordinator.getAutomaticMaintenanceQueueStatus().skippedUnchanged, 2);
+
+    await writeFile(path.join(first, "source.ts"), "export const changedValue = 123;\n");
+    await periodic();
+    assert.equal(coordinator.getAutomaticMaintenanceQueueStatus().skippedUnchanged, 1);
+    assert.deepEqual(prepares.splice(0), [first]);
+    await periodic();
+    assert.deepEqual(prepares, []);
+    await rename(path.join(first, "source.ts"), path.join(first, "renamed.ts"));
+    status.untrackedFiles = ["renamed.ts"];
+    await periodic();
+    assert.deepEqual(prepares.splice(0), [first]);
+    assert.deepEqual(environment.store.listProjectFiles(buildStableId([first])).map((file) => file.relativePath), ["renamed.ts"]);
+    await periodic();
+    assert.deepEqual(prepares, []);
+    await rename(path.join(first, "renamed.ts"), path.join(first, "source.ts"));
+    status.changedFiles = [];
+    status.untrackedFiles = [];
+    await periodic();
+    assert.deepEqual(prepares.splice(0), [first]);
+    assert.deepEqual(environment.store.listProjectFiles(buildStableId([first])).map((file) => file.relativePath), ["source.ts"]);
+
+    // Simulate a path absent from Git status and missed by the root-only watcher.
+    await writeFile(path.join(second, "unreported.ts"), "export const hidden = true;\n");
+    for (let round = 0; round < 6; round++) await periodic();
+    assert.deepEqual(prepares.splice(0), [second]);
+    assert.equal(environment.store.listProjectFiles(buildStableId([second])).length, 2);
+
+    environment.store.updateProjectAfterIndex(buildStableId([second]), new Date().toISOString(), "ready", true);
+    await periodic();
+    assert.deepEqual(prepares.splice(0), [second], "a changed persisted index must invalidate the local snapshot");
+    await coordinator.indexProject(second, "incremental");
+    assert.deepEqual(prepares, [second], "explicit indexing still runs");
+  } finally {
+    await coordinator.close();
+    await environment.cleanup();
+  }
+});
+
 test("periodic reconciliation retries persisted file failures before allowing a clean Git skip", async () => {
   const environment = await createTestProjectEnvironment({
     "source.ts": "export const value = 1;",
@@ -1900,6 +1983,11 @@ const periodicFallbackCases: Array<{
     expectedGitReads: 0,
     lastIndexedCommit: null,
     name: "missing persisted commit metadata",
+  },
+  {
+    expectedGitReads: 1,
+    lastIndexedCommit: "older-commit",
+    name: "a new HEAD even with an empty Git diff",
   },
   {
     expectedGitReads: 1,
@@ -3905,6 +3993,27 @@ test("automatic indexing isolates lease control from bounded bulk write transact
   }
 });
 
+test("only automatic symbol graph writes pass the active maintenance owner to storage", async () => {
+  const environment = await createTestProjectEnvironment({
+    "src/graph.ts": "export function value() { return 42; }\nvalue();\n",
+  });
+  const { indexCoordinator, projectRootPath, store } = environment;
+  const graphOwners: Array<string | undefined> = [];
+  const resolveGraph = store.resolveSymbolGraph.bind(store);
+  store.resolveSymbolGraph = (projectId, changedFileIds, maintenanceOwnerId) => {
+    graphOwners.push(maintenanceOwnerId);
+    assert.equal(maintenanceOwnerId, store.getActiveIndexMaintenanceLease()?.ownerId);
+    resolveGraph(projectId, changedFileIds, maintenanceOwnerId);
+  };
+  try {
+    await indexCoordinator.indexProject(projectRootPath, "full", undefined, "automatic");
+    await indexCoordinator.indexProject(projectRootPath, "full", undefined, "explicit");
+    assert.deepEqual(graphOwners, [indexCoordinator.getAutomaticMaintenanceLeaseStatus().ownerId, undefined]);
+  } finally {
+    await environment.cleanup();
+  }
+});
+
 test("automatic writes proactively refresh a near-expiry maintenance lease", async () => {
   const environment = await createTestProjectEnvironment({
     "src/index.ts": "export const value = 1;\n",
@@ -3948,7 +4057,136 @@ test("automatic writes proactively refresh a near-expiry maintenance lease", asy
   }
 });
 
-test("an expired same-owner maintenance lease is safely reacquired without a foreign-owner error", async () => {
+test("maintenance lease handoff waits for the previous heartbeat and release", async () => {
+  const environment = await createTestProjectEnvironment({});
+  const worker = createSynchronousIndexStorageWorker(environment.store);
+  const events: string[] = [];
+  const heartbeatStarted = deferred<void>();
+  const finishHeartbeat = deferred<void>();
+  worker.tryAcquireIndexMaintenanceLease = async (...args) => {
+    events.push("acquire");
+    return environment.store.tryAcquireIndexMaintenanceLease(...args);
+  };
+  worker.renewIndexMaintenanceLease = async (...args) => {
+    heartbeatStarted.resolve();
+    await finishHeartbeat.promise;
+    events.push("renew");
+    return environment.store.renewIndexMaintenanceLease(...args);
+  };
+  worker.releaseIndexMaintenanceLease = async (...args) => {
+    events.push("release");
+    return environment.store.releaseIndexMaintenanceLease(...args);
+  };
+  const coordinator = new IndexCoordinator(
+    environment.settings, environment.store, { debug() {}, info() {}, warn() {} } as never,
+    environment.embeddingProvider, noOpWatchFactory, undefined, undefined, worker,
+  );
+  const internals = coordinator as unknown as {
+    automaticMaintenanceLeaseHeartbeatTimer?: NodeJS.Timeout;
+    getOrStartAutomaticMaintenanceLeaseHeartbeat: (worker: IndexStorageWorker) => Promise<void>;
+    withAutomaticMaintenanceLease: <T>(operation: () => Promise<T>) => Promise<T>;
+  };
+  try {
+    const first = internals.withAutomaticMaintenanceLease(async () => {
+      void internals.getOrStartAutomaticMaintenanceLeaseHeartbeat(worker);
+    });
+    await heartbeatStarted.promise;
+    await waitFor(() => !internals.automaticMaintenanceLeaseHeartbeatTimer);
+    const second = internals.withAutomaticMaintenanceLease(async () => {
+      await first;
+      const status = coordinator.getAutomaticMaintenanceLeaseStatus();
+      assert.equal(status.state, "held");
+      assert.equal(environment.store.getActiveIndexMaintenanceLease()?.ownerId, status.ownerId);
+    });
+    finishHeartbeat.resolve();
+    await Promise.all([first, second]);
+    assert.deepEqual(events, ["acquire", "renew", "release", "acquire", "release"]);
+    assert.equal(environment.store.getActiveIndexMaintenanceLease(), null);
+  } finally {
+    finishHeartbeat.resolve();
+    await coordinator.close();
+    await environment.cleanup();
+  }
+});
+
+test("interrupted automatic reconciliation resumes at the next owned root and retries the failed project", async () => {
+  const environment = await createTestProjectEnvironment({});
+  const roots = ["a", "b", "c", "d"].map((name) => normalizeAbsolutePath(path.join(environment.tempDir, name)));
+  const worker = createSynchronousIndexStorageWorker(environment.store);
+  const coordinator = new IndexCoordinator(
+    { ...environment.settings, autoWatch: true, watchReconcileSeconds: 0 },
+    environment.store, { debug() {}, info() {}, warn() {} } as never,
+    environment.embeddingProvider, noOpWatchFactory, undefined, undefined, worker,
+  );
+  const calls: string[] = [];
+  const index = coordinator.indexProject.bind(coordinator);
+  coordinator.indexProject = async (root, ...args) => {
+    calls.push(root);
+    return index(root, ...args);
+  };
+  const writeBatch = worker.writeFileIndexBatch.bind(worker);
+  let writes = 0;
+  worker.writeFileIndexBatch = async (...args) => {
+    await writeBatch(...args);
+    if (++writes === 2) {
+      (coordinator as unknown as { automaticMaintenanceLeaseExpiresAtMs: number })
+        .automaticMaintenanceLeaseExpiresAtMs = 0;
+    }
+  };
+  try {
+    for (const root of roots) {
+      await mkdir(root);
+      await writeFile(path.join(root, "source.ts"), "export const value = 1;\n");
+      environment.store.upsertProject(buildStableId([root]), cachedResult(root).project, "ready", new Date().toISOString());
+    }
+    await coordinator.startAutomaticUpdates();
+    await coordinator.reconcileWatchedProjects("startup");
+    assert.deepEqual(calls.splice(0), roots.slice(0, 2));
+    assert.equal(environment.store.getProjectByRoot(roots[1])?.status, "indexing");
+    assert.equal(coordinator.getAutomaticMaintenanceQueueStatus().pending, 2);
+
+    environment.store.deleteProject(roots[2]);
+    await coordinator.reconcileWatchedProjects("periodic");
+    assert.deepEqual(calls.splice(0), [roots[3], roots[0], roots[1]]);
+    assert.equal(environment.store.getProjectByRoot(roots[1])?.status, "ready");
+    assert.equal(environment.store.getProjectByRoot(roots[2]), undefined);
+    assert.equal(coordinator.getAutomaticMaintenanceQueueStatus().pending, 0);
+    await coordinator.reconcileWatchedProjects("periodic");
+    assert.deepEqual(calls, [roots[0], roots[1], roots[3]]);
+  } finally {
+    await coordinator.close();
+    await environment.cleanup();
+  }
+});
+
+test("background reconciliation reports lease release errors and allows a subsequent acquisition", async () => {
+  const environment = await createTestProjectEnvironment({});
+  const worker = createSynchronousIndexStorageWorker(environment.store);
+  const release = worker.releaseIndexMaintenanceLease.bind(worker);
+  const warnings: unknown[] = [];
+  worker.releaseIndexMaintenanceLease = async () => {
+    throw new Error("release failed");
+  };
+  const coordinator = new IndexCoordinator(
+    { ...environment.settings, autoWatch: true, watchReconcileSeconds: 0 },
+    environment.store, { debug() {}, info() {}, warn(_message: string, data: unknown) { warnings.push(data); } } as never,
+    environment.embeddingProvider, noOpWatchFactory, undefined, undefined, worker,
+  );
+  try {
+    await coordinator.startAutomaticUpdates();
+    await waitFor(() => warnings.length > 0);
+    assert.deepEqual(warnings, [{ error: "release failed", reason: "startup" }]);
+    await assert.rejects(coordinator.reconcileWatchedProjects(), /release failed/);
+    worker.releaseIndexMaintenanceLease = release;
+    await coordinator.reconcileWatchedProjects();
+    assert.equal(environment.store.getActiveIndexMaintenanceLease(), null);
+  } finally {
+    await coordinator.close();
+    await environment.cleanup();
+  }
+});
+
+test("concurrent users reacquire an expired same-owner maintenance lease only once", async () => {
   const environment = await createTestProjectEnvironment({});
   const bulkWorker = createSynchronousIndexStorageWorker(environment.store);
   const leaseWorker = createSynchronousIndexStorageWorker(environment.store);
@@ -3978,19 +4216,85 @@ test("an expired same-owner maintenance lease is safely reacquired without a for
   try {
     const result = await internals.withAutomaticMaintenanceLease(async () => {
       internals.automaticMaintenanceLeaseExpiresAtMs = Date.now() - 1;
-      return internals.withAutomaticMaintenanceLease(async () => {
+      const acquire = () => internals.withAutomaticMaintenanceLease(async () => {
         const status = coordinator.getAutomaticMaintenanceLeaseStatus();
         assert.equal(status.state, "held");
         assert.equal(status.lastLostReason, "same-owner-expired");
         return "reacquired";
       });
+      return Promise.all([acquire(), acquire()]);
     });
 
-    assert.equal(result, "reacquired");
+    assert.deepEqual(result, ["reacquired", "reacquired"]);
     assert.equal(acquireCalls, 2);
   } finally {
     await coordinator.close();
     await environment.cleanup();
+  }
+});
+
+test("startup retries after a previous process lease expires even without a periodic timer", async () => {
+  const env = await createTestProjectEnvironment({ "src/a.ts": "export const value = 1;" });
+  const worker = createSynchronousIndexStorageWorker(env.store);
+  const coordinator = new IndexCoordinator(
+    { ...env.settings, autoWatch: true, watchReconcileSeconds: 0 },
+    env.store, { debug() {}, info() {}, warn() {} } as never, env.embeddingProvider,
+    noOpWatchFactory, undefined, undefined, worker,
+  );
+  try {
+    const root = env.projectRootPath;
+    env.store.upsertProject(buildStableId([root]), cachedResult(root).project, "ready", new Date().toISOString());
+    const now = Date.now();
+    env.store.tryAcquireIndexMaintenanceLease("previous-owner", now + 200, now);
+    await coordinator.startAutomaticUpdates();
+    await coordinator.reconcileWatchedProjects("startup");
+    assert.equal(coordinator.getAutomaticMaintenanceLeaseStatus().state, "foreign-owner");
+    assert.equal(coordinator.getAutomaticMaintenanceQueueStatus().completed, 0);
+    env.store.deleteProject(root);
+    const replacement = normalizeAbsolutePath(path.join(env.tempDir, "replacement"));
+    await mkdir(replacement);
+    await writeFile(path.join(replacement, "source.ts"), "export const value = 2;");
+    env.store.upsertProject(buildStableId([replacement]), cachedResult(replacement).project, "ready", new Date().toISOString());
+    await waitFor(() => coordinator.getAutomaticMaintenanceQueueStatus().completed === 1);
+    assert.equal(env.store.getProjectByRoot(root), undefined);
+    assert.equal(env.store.getProjectStats(replacement)?.fileCount, 1);
+  } finally {
+    await coordinator.close();
+    await env.cleanup();
+  }
+});
+
+test("startup retries if the previous owner releases between acquisition and the owner lookup", async () => {
+  const env = await createTestProjectEnvironment({ "src/a.ts": "export const value = 1;" });
+  const worker = createSynchronousIndexStorageWorker(env.store);
+  const acquire = worker.tryAcquireIndexMaintenanceLease.bind(worker);
+  let attempts = 0;
+  worker.tryAcquireIndexMaintenanceLease = async (...args) => {
+    const acquired = await acquire(...args);
+    if (++attempts === 1) {
+      assert.equal(acquired, false);
+      assert.equal(env.store.releaseIndexMaintenanceLease("previous-owner"), true);
+    }
+    return acquired;
+  };
+  const coordinator = new IndexCoordinator(
+    { ...env.settings, autoWatch: true, watchReconcileSeconds: 0 },
+    env.store, { debug() {}, info() {}, warn() {} } as never, env.embeddingProvider,
+    noOpWatchFactory, undefined, undefined, worker,
+  );
+  try {
+    const root = normalizeAbsolutePath(env.projectRootPath);
+    env.store.upsertProject(buildStableId([root]), cachedResult(root).project, "ready", new Date().toISOString());
+    env.store.tryAcquireIndexMaintenanceLease("previous-owner", Date.now() + 60_000);
+    await coordinator.startAutomaticUpdates();
+    await coordinator.reconcileWatchedProjects("startup");
+    assert.equal(coordinator.getAutomaticMaintenanceQueueStatus().completed, 0);
+    await waitFor(() => coordinator.getAutomaticMaintenanceQueueStatus().completed === 1);
+    assert.equal(attempts, 2);
+    assert.equal(env.store.getProjectStats(root)?.fileCount, 1);
+  } finally {
+    await coordinator.close();
+    await env.cleanup();
   }
 });
 
@@ -4029,6 +4333,8 @@ test("a foreign maintenance lease reports its real owner and busy error", async 
     assert.equal(status.state, "foreign-owner");
     assert.equal(status.observedOwnerId, foreignOwnerId);
     assert.notEqual(status.expiresAt, null);
+    (coordinator as unknown as { automaticMaintenanceLeaseExpiresAtMs: number }).automaticMaintenanceLeaseExpiresAtMs = Date.now() - 1;
+    assert.equal(coordinator.getAutomaticMaintenanceLeaseStatus().state, "expired");
   } finally {
     await coordinator.close();
     await environment.cleanup();
@@ -4171,6 +4477,7 @@ test("a false lease renewal distinguishes same-owner expiry from an owner change
   );
   const internals = coordinator as unknown as {
     automaticMaintenanceLeaseOwnerId: string;
+    ensureAutomaticMaintenanceLeaseActive: (origin: "automatic") => Promise<void>;
     renewAutomaticMaintenanceLease: () => Promise<void>;
     withAutomaticMaintenanceLease: <T>(operation: () => Promise<T>) => Promise<T>;
   };
@@ -4189,6 +4496,20 @@ test("a false lease renewal distinguishes same-owner expiry from an owner change
       assert.equal(status.state, "expired");
       assert.equal(status.lastLostReason, "same-owner-expired");
       assert.equal(status.observedOwnerId, null);
+
+      environment.store.tryAcquireIndexMaintenanceLease("other-owner", Date.now() + 60_000);
+      await internals.renewAutomaticMaintenanceLease();
+      assert.equal(coordinator.getAutomaticMaintenanceLeaseStatus().state, "foreign-owner");
+      await assert.rejects(internals.withAutomaticMaintenanceLease(async () => "unexpected"), {
+        code: "INDEX_MAINTENANCE_BUSY",
+      });
+      leaseWorker.renewIndexMaintenanceLease = async () => {
+        throw new Error("heartbeat timed out");
+      };
+      await internals.renewAutomaticMaintenanceLease();
+      await assert.rejects(internals.ensureAutomaticMaintenanceLeaseActive("automatic"), {
+        code: "INDEX_MAINTENANCE_LEASE_LOST",
+      });
     });
   } finally {
     await coordinator.close();

@@ -48,7 +48,7 @@
 28. ✅ **.vue/.svelte 单文件组件**：提取 `<script>` / `<script setup>` 块内容用 TS/JS 解析器分析，保留原始 SFC 行号并参与 JS/TS 调用图解析（v4.7.6）
 29. ✅ **Vue/Svelte 模板引用提取**：提取 Vue template 和 Svelte markup 中的组件标签、事件/绑定/插值表达式标识符为 ownerless usage，提升 `find_references` 和 RAG 召回且不污染调用图 caller（v4.7.7）
 30. ✅ **片段/上下文最大化快捷入口**：`includeContextLines` 共享上限 50→200；Web 搜索上下文、文件片段范围、QA 参考代码数量和 `maxContextTokens` 都提供“最大”按钮，减少大接口/长文件漏代码风险（v4.7.8）
-31. ✅ **Vue Options API 符号提取**：真实 Vue 2 项目 `tc-flight-endorse-mng` 暴露出 `export default { methods/computed/watch }` 内方法不一定建成 symbol 的缺口；现提取 `methods` / `computed` / `watch` / 常见生命周期函数为组件内 method 符号，模板 usage 可解析回 `EndorseLookup.search`、`Navbar.changeLanguage` 等定义，并保持 ownerless 不污染 caller（v4.7.9）
+31. ✅ **Vue Options API 符号提取**：真实 Vue 2 项目暴露出 `export default { methods/computed/watch }` 内方法不一定建成 symbol 的缺口；现提取 `methods` / `computed` / `watch` / 常见生命周期函数为组件内 method 符号，模板 usage 可解析回 `EndorseLookup.search`、`Navbar.changeLanguage` 等定义，并保持 ownerless 不污染 caller（v4.7.9）
 32. ✅ **Vue Options API 状态字段提取**：提取 `props` object/array 形式和 `data()` 返回对象字段为组件内 property 符号，模板 usage 可解析回 `Navbar.currentLang`、`Pagination.total`、`Pagination.hidden` 等定义，并保持 ownerless 不污染 caller（v4.7.10）
 33. ✅ **更大代码片段与高级选项最大值补齐**：`includeContextLines` 共享上限 200→500；Web 搜索结果数量、上下文行数、文件片段范围、QA 参考代码数量、上下文预算、LLM 最大输出、超时时间和失败重试次数都提供“最大”按钮（v4.7.11）
 34. ✅ **Web 运行状态与请求参数可见性**：Web 页头展示 `/health` 的版本/watch/项目/最近索引状态；bounded numeric 高级选项显示当前/最大值；QA 完成后回显后端实际 clamp 后的请求参数（v4.7.12）
@@ -126,6 +126,7 @@
 69. ✅ **Codex 沙箱初始化闭环**：新增 `ace-mcp-configure-codex` 原子合并 `~/.ace-mcp` 到 `[sandbox_workspace_write].writable_roots`；macOS 一键安装检测到 Codex 后自动配置，避免 SQLite 数据库因沙箱目录未授权而只读（v4.10.7）
 70. ✅ **摘要辅助项目路由**：复用现有项目摘要的 architecture、模块描述、模块路径和 keySymbols 作为有界附加证据，按 mtime 缓存刷新；摘要缺失或损坏时继续使用代码/符号证据并保持 abstain 边界（v4.10.9）
 71. ✅ **摘要关键符号与强制刷新**：摘要与无过滤符号列表改用真实定义枚举，MCP/Web/维护脚本支持强制跳过模块缓存并重生成 architecture；顺序修复低分/失败摘要并补齐缺失摘要（v4.10.10）
+72. ✅ **FTS 一致性与搜索可靠性**：按行号维护双表，缩短符号图写事务，稳定租约交接，跳过无变化巡检，限制新增无变化历史，修复搜索上下文缓存与摘要重试，独立评测项目路由（v4.10.11）
 
 ## v4.10.8 运行时稳定性、搜索并发与启动调度
 

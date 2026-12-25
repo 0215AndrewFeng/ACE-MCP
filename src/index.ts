@@ -198,7 +198,7 @@ async function main(): Promise<void> {
   if (cliOptions.evalPath) {
     try {
       const evalConfig = await loadEvalConfig(cliOptions.evalPath);
-      const result = await runEval(evalConfig, indexCoordinator, searchService);
+      const result = await runEval(evalConfig, indexCoordinator, searchService, projectRouter);
       process.stdout.write(`${result.report}\n`);
       await Promise.all([indexCoordinator.close(), searchService.close()]);
       process.exit(result.passed ? 0 : 1);

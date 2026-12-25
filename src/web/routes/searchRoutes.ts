@@ -28,6 +28,7 @@ export function registerSearchRoutes(app: Express, dependencies: WebAppDependenc
           pathPrefix: filters.pathPrefix,
         },
         normalizedResultMode,
+        indexResult,
       );
       const indexSync = {
         changedFiles: indexResult.changedFiles,
@@ -41,9 +42,6 @@ export function registerSearchRoutes(app: Express, dependencies: WebAppDependenc
         timings: indexResult.timings,
         vectorIndex: indexResult.vectorIndex,
       };
-      result.indexing = indexSync;
-      result.stats.indexedFiles = indexResult.indexedFiles;
-      result.stats.scannedFiles = indexResult.scannedFiles;
       const projectStats = dependencies.store.getProjectStats(indexResult.projectRootPath);
       res.json(
         buildEnvelope(

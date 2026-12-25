@@ -1,3 +1,12 @@
+export const MODULE_SUMMARY_FAILURE = "(summary generation failed)";
+export const ARCHITECTURE_FAILURE = "Architecture overview generation failed.";
+
+// Older summaries persisted failure messages with valid cache hashes.
+export function isUsableSummaryText(text: unknown): text is string {
+  return typeof text === "string" && text.trim().length > 0
+    && !text.includes(MODULE_SUMMARY_FAILURE) && !text.includes(ARCHITECTURE_FAILURE);
+}
+
 export interface SymbolSummary {
   name: string;
   kind: string;

@@ -60,7 +60,7 @@ export type SQLiteIndexWorkerRequest =
   | {
       id: number;
       method: "resolveSymbolGraph";
-      payload: { changedFileIds: string[]; projectId: string };
+      payload: { changedFileIds: string[]; maintenanceOwnerId?: string; projectId: string };
     }
   | {
       id: number;

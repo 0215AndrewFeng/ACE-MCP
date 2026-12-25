@@ -106,6 +106,28 @@ test("project router selects a project from its existing summary when code has n
   }
 });
 
+test("project router ignores failed summary text while retaining indexed module symbols", async (t) => {
+  const env = await createTestProjectEnvironment({ "src/main.ts": "export const main = true;" });
+  t.after(env.cleanup);
+  await env.indexCoordinator.indexProject(env.projectRootPath, "full");
+  await writeProjectFile(
+    env.projectRootPath,
+    ".ace-mcp/summaries/project-summary.json",
+    JSON.stringify({
+      architecture: "# Demo\n\nArchitecture overview generation failed.\n\n## Modules\n\n- **app**: (summary generation failed)",
+      modules: [{ path: "app", description: "(summary generation failed)", keySymbols: ["InvoiceSettlement"] }],
+    }),
+  );
+  const router = new ProjectRouter(env.store, env.searchService);
+  for (const query of ["architecture overview generation failed", "summary generation failed"]) {
+    const result = await router.resolve(query);
+    assert.equal(result.decision, "abstain");
+    assert.deepEqual(result.candidates, []);
+  }
+  const result = await router.resolve("InvoiceSettlement");
+  assert.deepEqual(result.selectedProjectRootPaths, [env.projectRootPath]);
+});
+
 test("project router refreshes cached summary evidence after the summary file changes", async () => {
   const env = await createTestProjectEnvironment({
     "src/bootstrap.ts": "export const bootstrap = true;\n",
@@ -405,6 +427,43 @@ test("project router does not dilute identifier coverage with excluded CJK query
     assert.equal(result.decision, "single");
     assert.deepEqual(result.selectedProjectRootPaths, [identifierProject]);
     assert.equal(result.candidates.some((candidate) => candidate.projectRootPath === noiseProject), false);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("a mixed business term keeps a project slot ahead of many generic BM25 matches", async () => {
+  const env = await createTestProjectEnvironment({
+    "src/precise.ts": "// A转D " + "padding ".repeat(350),
+    "src/other.ts": "// refund rule ".repeat(30),
+    "src/unrelated.ts": "export const name = 1;",
+  });
+  try {
+    await env.indexCoordinator.indexProject(env.projectRootPath, "full");
+    const matches = env.store.searchProjectRoutes("a转d* OR refund* OR rule*", [], 1, [], ["a转d", "refund", "rule"]);
+    assert.equal(matches[0]?.filePath, "src/precise.ts");
+    assert.ok(matches[0]?.matchedTerms?.includes("a转d"));
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("routing collapses duplicate linked worktree evidence and keeps branch-only hits", async () => {
+  const env = await createTestProjectEnvironment({ "src/order.ts": "export class OrderProcessor {}" });
+  const branch = path.join(env.tempDir, "feature");
+  try {
+    const metadata = path.join(env.projectRootPath, ".git/worktrees/feature");
+    await mkdir(metadata, { recursive: true });
+    await writeProjectFile(branch, ".git", `gitdir: ${path.relative(branch, metadata)}\n`);
+    await writeProjectFile(branch, "src/order.ts", "export class OrderProcessor {}");
+    await writeProjectFile(branch, "src/new.ts", "export class NewBranchProcessor {}");
+    await env.indexCoordinator.indexProject(env.projectRootPath, "full");
+    await env.indexCoordinator.indexProject(branch, "full");
+    const router = new ProjectRouter(env.store, env.searchService);
+    const shared = await router.resolve("OrderProcessor");
+    assert.deepEqual(shared.selectedProjectRootPaths, [env.projectRootPath]);
+    assert.deepEqual((await router.resolve("NewBranchProcessor")).selectedProjectRootPaths, [branch]);
+    assert.equal(env.store.listProjects().length, 2);
   } finally {
     await env.cleanup();
   }
@@ -1058,6 +1117,8 @@ test("project router evaluates golden cases independently from code-result quali
     ]);
 
     assert.equal(evaluation.summary.total, 2);
+    assert.equal(evaluation.summary.passed, 2);
+    assert.equal(evaluation.summary.passRate, 1);
     assert.equal(evaluation.summary.decisionAccuracy, 1);
     assert.equal(evaluation.summary.top1Accuracy, 1);
     assert.equal(evaluation.summary.recallAt3, 1);
@@ -1111,6 +1172,7 @@ test("project router evaluation calculates recall at three from ranked candidate
   ]);
 
   assert.equal(evaluation.summary.top1Accuracy, 0);
+  assert.equal(evaluation.summary.passRate, 0);
   assert.equal(evaluation.summary.recallAt3, 1);
   assert.equal(evaluation.summary.meanReciprocalRank, 0.5);
 });
@@ -1138,7 +1200,17 @@ test("project router evaluation rejects selected projects beyond the expected se
       name: "unexpected extra project",
       query: "shared flow",
     },
+    {
+      expectedDecision: "multiple",
+      expectedProjects: ["/work/extra", "/work/a", "/work/b"],
+      name: "complete set in another order",
+      query: "shared flow",
+    },
   ]);
 
   assert.equal(evaluation.cases[0]?.passed, false);
+  assert.equal(evaluation.cases[1]?.passed, true);
+  assert.equal(evaluation.summary.decisionAccuracy, 1);
+  assert.equal(evaluation.summary.passed, 1);
+  assert.equal(evaluation.summary.passRate, 0.5);
 });

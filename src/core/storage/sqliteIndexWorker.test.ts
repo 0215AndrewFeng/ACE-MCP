@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 
 import { Logger } from "../common/logger.js";
 import { SQLiteIndexWorkerClient } from "./sqliteIndexWorkerClient.js";
@@ -105,6 +106,21 @@ function emitFakeChildExit(worker: ChildProcess): void {
   worker.emit("exit", 0, null);
 }
 
+test("a new index worker upgrades a pre-mapping store owned by an older parent", async () => {
+  const fixture = await createFixture();
+  const client = new SQLiteIndexWorkerClient(fixture.data, fixture.logger);
+  const db = new Database(fixture.data.databasePath);
+  try {
+    db.exec("DROP TRIGGER track_chunk_fts; DROP TABLE chunk_fts_rows");
+    await client.ensureSemanticIndex("legacy");
+    assert.equal(db.prepare("SELECT COUNT(*) FROM chunk_fts_rows").pluck().get(), 0);
+  } finally {
+    db.close();
+    await client.close();
+    await fixture.cleanup();
+  }
+});
+
 test("source index worker writes every index storage operation and closes cleanly", async () => {
   const fixture = await createFixture();
   const client = new SQLiteIndexWorkerClient(fixture.data, fixture.logger);
@@ -125,7 +141,7 @@ test("source index worker writes every index storage operation and closes cleanl
         imports: [],
         indexedFile: { encoding: "utf8", fileId: "keep-file", language: "javascript", lineCount: 1, mtimeMs: 1, relativePath: "src/keep.ts", sha256: "keep", size: 24 },
         symbols: [{ fileId: "keep-file", fullName: "answer", kind: "field", line: 1, name: "answer", signature: "answer", symbolId: "answer-symbol" }],
-        usages: [],
+        usages: [{ candidateNames: ["answer"], kind: "usage", line: 1, rawName: "answer" }],
       },
       {
         chunks: [{ chunkId: "drop-chunk", content: "export const stale = true", endLine: 1, fileId: "drop-file", startLine: 1, symbolNames: ["stale"] }],
@@ -138,6 +154,11 @@ test("source index worker writes every index storage operation and closes cleanl
     await client.writeChunkVectors([
       { chunkId: "keep-chunk", embedding: [1, 0, 0], modelName: "test-model" },
     ], projectId);
+    const nowMs = Date.now();
+    assert.equal(await client.tryAcquireIndexMaintenanceLease("web-owner", nowMs + 60_000, nowMs), true);
+    await assert.rejects(client.resolveSymbolGraph(projectId, ["keep-file"], "stale-owner"), /INDEX_MAINTENANCE_LEASE_LOST/);
+    await client.resolveSymbolGraph(projectId, ["keep-file"], "web-owner");
+    assert.equal(await client.releaseIndexMaintenanceLease("web-owner"), true);
     await client.resolveSymbolGraph(projectId, ["keep-file", "drop-file"]);
     await client.ensureSemanticIndex(projectId);
     await client.deleteFiles(projectId, ["src/drop.ts"]);
