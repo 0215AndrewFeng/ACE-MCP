@@ -1,0 +1,22 @@
+tasks/todo.md
+  s_95360437f588de::t_3fa26b3cf05de3 8-9,17-22
+  s_95360437f588de::t_0d771d8f467c6a 23
+docs/release-checklist.md
+  s_95360437f588de::t_0521499b2c3d11 5-10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.2",
+  "base_commit_sha": "4ca7d7701715a267c5310d1b34542a0cbcbda768",
+  "prompts": {},
+  "sessions": {
+    "s_95360437f588de": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2ab37-66b9-7d51-b27d-38328fd16d83",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Andrew <1980250960@qq.com>"
+    }
+  }
+}
