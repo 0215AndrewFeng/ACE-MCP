@@ -2,7 +2,11 @@
 
 ## v4.10.12（当前发布状态）
 
-共享本机 MCP 服务。本版在 macOS 上验证 tgz，Windows 自包含包待 Windows x64、Node.js 22 环境验证。发布后分别核对 [Gitee Release](https://gitee.com/AndrewFengCode/ace-mcp/releases/tag/v4.10.12) 和 [GitHub Release](https://github.com/0215AndrewFeng/ACE-MCP/releases/tag/v4.10.12)。
+2026-12-29 已发布 [Gitee Release](https://gitee.com/AndrewFengCode/ace-mcp/releases/tag/v4.10.12) 和 [GitHub Release](https://github.com/0215AndrewFeng/ACE-MCP/releases/tag/v4.10.12)。两个带注释的标签均指向 `bf7c1a4e3e835360bf6f73ba048f169ca19cf82e`。
+
+- 发布快照通过 435 项测试、35 项编译后 Worker 测试和 13 项本地评测。隔离安装后用 32 个客户端完成 1,000 次调用，服务重启后连接恢复。
+- 两端公开下载的 `ace-mcp-4.10.12.tgz` 与本地产物逐字节一致。大小 487292 字节，SHA-256 为 `10fa6f6b8dfbdebdfa0833e0839e9733624c3bac9b1fb0e6f6cdb1b88830e41d`。
+- 本机 CLI 与 8787 服务均已升级。Windows 自包含包需在 Windows x64 和 Node.js 22 环境另行构建验证。
 
 ## v4.10.11 发布记录
 

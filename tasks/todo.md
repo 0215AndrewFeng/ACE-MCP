@@ -4,8 +4,16 @@ Author: feng.ling
 
 - [x] Verify both remote masters and tag availability. Keep unrelated local storage, indexing and routing changes out of the release.
 - [x] Verify version metadata, test the staged snapshot and smoke-test the packaged CLI, stdio and HTTP service.
-- [ ] Push master and the annotated tag, publish identical tgz releases to Gitee and GitHub and check both downloads.
-- [ ] Verify the local CLI and service and record the handoff.
+- [x] Push master and the annotated tag, publish identical tgz releases to Gitee and GitHub and check both downloads.
+- [x] Verify the local CLI and service and record the handoff.
+
+## Release handoff on 2026-12-29
+
+- Tested a clean export of the release index on Darwin arm64 with Node 24.14.0. `npm test` passed 435/435, `npm run test:dist-worker` passed 35/35 and `npm run eval` passed 13/13. At 8/16/32 concurrency, `npm run release:benchmark` reported search p95 of 1268/59/77 ms idle and 45/61/80 ms during indexing with zero errors or timeouts. The separate development worktree passed 449/449.
+- `npm run release:pack` produced 317 entries including all 18 required files. `npm run security:secrets` passed with the configured Gitee token. A clean install with local Node headers passed CLI, doctor, stdio and real Codex HTTP checks. All 32 clients shared one PID during 1,000 calls and resumed after service restart. The Windows x64 Node 22 package and combined Windows smoke remain pending.
+- Both masters reached `bf7c1a4e3e835360bf6f73ba048f169ca19cf82e` before this handoff. Both annotated tags have object ID `146c33baf765d8dbc3de5198c9bd8e9ec3887ecb` and peel to that commit.
+- [Gitee #1536961](https://gitee.com/AndrewFengCode/ace-mcp/releases/tag/v4.10.12) attachment #4427584 and [GitHub](https://github.com/0215AndrewFeng/ACE-MCP/releases/tag/v4.10.12) asset #963459583 were published with matching notes. Public downloads matched all 487292 bytes of `ace-mcp-4.10.12.tgz`, SHA-256 `10fa6f6b8dfbdebdfa0833e0839e9733624c3bac9b1fb0e6f6cdb1b88830e41d`. The Gitee tag-pinned installer matched too.
+- Both CLI paths reported 4.10.12. The local source-backed LaunchAgent retained existing development changes. Its HTTP MCP endpoint reported 4.10.12 and 17 tools, and a live file snippet call passed. All 79 projects were ready with healthy watchers and no pending startup work. Ten loaded daemon threads reported connected over HTTP.
 
 # Shared local MCP over Streamable HTTP
 
