@@ -1,3 +1,29 @@
+# v4.10.12 release
+
+Author: feng.ling
+
+- [x] Verify both remote masters and tag availability. Keep unrelated local storage, indexing and routing changes out of the release.
+- [x] Verify version metadata, test the staged snapshot and smoke-test the packaged CLI, stdio and HTTP service.
+- [ ] Push master and the annotated tag, publish identical tgz releases to Gitee and GitHub and check both downloads.
+- [ ] Verify the local CLI and service and record the handoff.
+
+# Shared local MCP over Streamable HTTP
+
+Author: feng.ling
+
+- [x] Trace stdio process ownership and existing Web, tool registry and Codex configuration.
+- [x] Test isolation, protocol lifecycle, authentication and a reversible Codex migration. Confirmed missing token and unknown --http failures.
+- [x] Mount stateless MCP on the existing loopback server and share its search and indexing services.
+- [x] Verify tests, build, concurrent clients, request cleanup, restart and stdio compatibility.
+- [x] Back up, switch the local LaunchAgent and Codex, then check live connections and remaining old clients.
+
+## Verification on 2026-12-29
+
+- Node 24.14.0 passed `npm run test:dist-worker` (build and 38/38), `npm test` (449/449), `npm run release:benchmark` (8/16/32 idle and during indexing, zero errors/timeouts), `git diff --check` and script syntax checks. Windows packaging was checked by manifest tests only.
+- With an isolated HOME, the SDK stdio client and 32 Streamable HTTP clients saw identical catalogs. 10,240 cache and two-project search calls completed on one PID. Open descriptors returned to 24 after idle. All 32 clients succeeded after a restart using the same URL and token. A real Codex app-server client listed all 17 tools and called cache_stats.
+- Backed up the old build and Codex configuration. Restarted the loopback LaunchAgent with SIGTERM and KeepAlive while idle. Live health reported 79/79 ready, unauthorized MCP returned 401 and authorized project_stats and get_file_snippet calls passed. Migration retained all nine tool policies and every unrelated setting.
+- After config/mcpServer/reload, all ten loaded daemon threads reported the loopback HTTP URL, connected status and 17 tools. A fresh client using the desktop binary also called cache_stats successfully. The already-running desktop chat has a separate app-server with no accessible reload endpoint. Its existing stdio process was left connected until client reload. Antigravity was unchanged.
+
 # v4.10.11 release
 
 Author: feng.ling

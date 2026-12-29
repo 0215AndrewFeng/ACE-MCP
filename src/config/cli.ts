@@ -115,7 +115,7 @@ export function formatHelpText(): string {
     "Options:",
     "  --warm                     Warm up previously-indexed projects on startup",
     "  --doctor                   Check local install health, dependencies, storage, and config",
-    "  --web-port <port>          Start the HTTP debug panel on the specified port",
+    "  --web-port <port>          Start the loopback Web panel and authenticated /mcp endpoint",
     "  --eval <caseFile>          Run search-quality evaluation against a JSON golden-case",
     "                             file, print a report, then exit (0 = pass, 1 = fail)",
     "  --autostart <action>       Manage autostart on system boot:",

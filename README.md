@@ -4,7 +4,7 @@
 
 本地代码搜索 `MCP Server`，面向 `Java`、`JavaScript/TypeScript`、`.NET/C#`、`Python` 项目，支持本地扫描、增量索引、全文/符号/路径搜索，并通过标准 `MCP` 协议把结果提供给 AI 客户端。
 
-当前版本：`v4.10.11`
+当前版本：`v4.10.12`
 
 更新日志见 [`CHANGELOG.md`](./CHANGELOG.md)。
 
@@ -110,17 +110,17 @@ ACE_MCP_WEB_PORT=9000 ace-mcp-web
 
 ### tgz 全局安装
 
-从 v4.10.11 Gitee Release 下载 `ace-mcp-4.10.11.tgz` 安装：
+从 v4.10.12 Gitee Release 下载 `ace-mcp-4.10.12.tgz` 安装：
 
 ```bash
-npm install -g ./ace-mcp-4.10.11.tgz
+npm install -g ./ace-mcp-4.10.12.tgz
 ace-mcp-web
 ```
 
 Windows PowerShell：
 
 ```powershell
-npm install -g .\ace-mcp-4.10.11.tgz
+npm install -g .\ace-mcp-4.10.12.tgz
 ace-mcp-web
 ```
 
@@ -129,13 +129,13 @@ ace-mcp-web
 适合首次安装或不熟悉 npm 的用户。脚本会检查 Node.js/npm，缺失时会尝试用 Homebrew 安装 Node.js 22，然后下载 Gitee Release 的 tgz 包并全局安装：
 
 ```bash
-bash -c "$(curl -fsSL https://gitee.com/AndrewFengCode/ace-mcp/raw/v4.10.11/scripts/install-macos.sh)"
+bash -c "$(curl -fsSL https://gitee.com/AndrewFengCode/ace-mcp/raw/v4.10.12/scripts/install-macos.sh)"
 ```
 
 安装指定版本：
 
 ```bash
-ACE_MCP_VERSION=4.10.11 bash -c "$(curl -fsSL https://gitee.com/AndrewFengCode/ace-mcp/raw/v4.10.11/scripts/install-macos.sh)"
+ACE_MCP_VERSION=4.10.12 bash -c "$(curl -fsSL https://gitee.com/AndrewFengCode/ace-mcp/raw/v4.10.12/scripts/install-macos.sh)"
 ```
 
 安装完成后启动 Web 面板：
@@ -165,8 +165,8 @@ npm --version
 使用 Gitee Release 的 tgz 包：
 
 ```bash
-curl -LO https://gitee.com/AndrewFengCode/ace-mcp/releases/download/v4.10.11/ace-mcp-4.10.11.tgz
-npm install -g ./ace-mcp-4.10.11.tgz
+curl -LO https://gitee.com/AndrewFengCode/ace-mcp/releases/download/v4.10.12/ace-mcp-4.10.12.tgz
+npm install -g ./ace-mcp-4.10.12.tgz
 ace-mcp --version
 ace-mcp-web
 ```
@@ -190,7 +190,7 @@ npm install
 
 ### Windows zip 安装
 
-v4.10.11 Windows ZIP 尚待在 Windows x64 + Node.js 22 主机上构建和验证。产物补齐并发布后，下载 `ace-mcp-v4.10.11-win-x64.zip`，解压后双击 `start-web.cmd`，然后访问 <http://127.0.0.1:8787/>：
+v4.10.12 Windows ZIP 尚待在 Windows x64 + Node.js 22 主机上构建和验证。产物补齐并发布后，下载 `ace-mcp-v4.10.12-win-x64.zip`，解压后双击 `start-web.cmd`，然后访问 <http://127.0.0.1:8787/>：
 
 ```cmd
 start-web.cmd
@@ -204,7 +204,7 @@ MCP 客户端直接配置解压目录内的 `ace-mcp.cmd` 绝对路径，不再�
 {
   "mcpServers": {
     "ace-mcp": {
-      "command": "C:\\Tools\\ace-mcp-v4.10.11-win-x64\\ace-mcp.cmd"
+      "command": "C:\\Tools\\ace-mcp-v4.10.12-win-x64\\ace-mcp.cmd"
     }
   }
 }
@@ -264,7 +264,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-web.ps1 9000
 
 ```bash
 npm run release:pack
-npm install -g ./ace-mcp-4.10.11.tgz
+npm install -g ./ace-mcp-4.10.12.tgz
 ```
 
 `release:pack` 使用仓库内 `.npm-cache/`，避免本机全局 npm cache 权限问题影响打包。
@@ -275,7 +275,7 @@ Windows zip：
 npm run release:win
 ```
 
-`release:win` 必须在 Windows x64 + Node.js 22 上运行。它会把当前 `node.exe`、裁剪后的生产依赖和已加载验证的 `better-sqlite3` 原生二进制一起打入 ZIP；当前 Darwin 主机不能完成或替代这项验证，v4.10.11 Windows ZIP 尚未补齐。
+`release:win` 必须在 Windows x64 + Node.js 22 上运行。它会把当前 `node.exe`、裁剪后的生产依赖和已加载验证的 `better-sqlite3` 原生二进制一起打入 ZIP；当前 Darwin 主机不能完成或替代这项验证，v4.10.12 Windows ZIP 尚未补齐。
 
 安装包 smoke test：
 
@@ -308,13 +308,13 @@ npm run security:secrets
 完成 commit、tag、push 和跨平台产物验证后，可用以下命令发布 Gitee Release。命令会用 `GITEE_TOKEN` 调用 Gitee OpenAPI 创建/更新 Release、替换同名 tgz/Windows zip 附件，并在上传后自动执行下载链路验证：
 
 ```bash
-GITEE_TOKEN=<your-token> npm run release:publish -- --version 4.10.11
+GITEE_TOKEN=<your-token> npm run release:publish -- --version 4.10.12
 ```
 
 如需单独验证 tag、tgz、Windows zip 和 macOS 安装脚本下载链接：
 
 ```bash
-npm run release:verify-assets -- --version 4.10.11
+npm run release:verify-assets -- --version 4.10.12
 ```
 
 ## 本地运行
@@ -433,6 +433,20 @@ ace-mcp 启动时按以下顺序初始化：
 
 ## MCP 客户端配置示例
 
+### Codex 共享本机 HTTP 服务
+
+让一个常驻进程同时提供 Web 面板和 MCP。多个 Codex 会话、子代理共用索引调度器、搜索 Worker 池和缓存。使用包含该功能的源码构建时，先运行 `npm run build`。已有 LaunchAgent 的机器只需更新并重启该服务，避免重复占用端口。
+
+1. 启动一次 `node dist/index.js --web-port 8787`。全局安装可用 `ace-mcp-web`。
+2. 在另一个终端执行 `node scripts/configure-codex.mjs --http`，全局安装可用 `ace-mcp-configure-codex --http`。自定义端口时追加 `--port 9000`，与 Web 服务端口保持一致。
+3. 重载 Codex 的 MCP 配置。新连接使用 `http://127.0.0.1:8787/mcp`。已打开的 stdio 连接在原会话释放或客户端重启后退出。可用 `codex mcp get ace-mcp` 确认传输类型，避免分享包含凭据的配置或 JSON 输出。
+
+服务仅监听回环地址。启动时生成私有文件 `~/.ace-mcp/data/mcp.token`，重启复用同一令牌。配置脚本先备份原配置，再将 ace-mcp 的启动命令替换为 URL 和 Bearer 请求头，保留工具审批设置。请妥善保护令牌、配置和备份。脚本遇到自定义环境或认证设置时会停止，以免丢失原配置。要切回 stdio，从备份恢复 ace-mcp 对应的配置段并重载。
+
+`/mcp` 使用无状态 Streamable HTTP，支持 POST，按请求释放协议对象。需要项目路径的工具必须传入绝对路径 `projectRootPath`。各客户端共享同一本地用户的文件访问权限和索引，清理索引等写操作会影响其他客户端。服务不可用时请检查 `/health` 和后台进程，客户端不会自动启动额外的 stdio 实例。
+
+### stdio 启动方式
+
 以 Claude Desktop 或其他支持 MCP 的客户端为例：
 
 全局安装后：
@@ -507,7 +521,7 @@ Windows 全局安装后，如果 MCP 宿主找不到 PATH 中的命令，可使�
 }
 ```
 
-### Codex 沙箱初始化
+### Codex 的 stdio 沙箱初始化
 
 Codex 使用 `workspace-write` 沙箱时，默认只能写当前项目和自身声明的可写目录。ace-mcp 的共享数据库位于项目目录外的 `~/.ace-mcp/data/index.db`；如果没有额外授权，首次索引会报 `SqliteError: attempt to write a readonly database`。
 
@@ -688,7 +702,13 @@ Web 面板提供完整的可视化调试体验：
 
 ## 版本历史
 
-### v4.10.11（当前版本）
+### v4.10.12（当前版本）
+
+- **共享 MCP 服务**。启动一次 `ace-mcp --web-port 8787`，多个客户端即可通过 `http://127.0.0.1:8787/mcp` 共用索引、缓存和搜索 Worker。原有 stdio 方式继续可用。
+- **Codex 迁移**。运行 `ace-mcp-configure-codex --http` 备份配置并切换传输，保留各工具审批设置。重载客户端后生效。
+- **本机访问**。MCP 接口校验 Host、Origin 和 Bearer 令牌。需要项目路径的工具使用绝对路径。
+
+### v4.10.11
 
 - **全文索引和写入**：分别跟踪词法与语义 FTS 的行号，减少文件替换和删除时的全表扫描。符号图按项目解析，维护任务按批次检查租约。
 - **搜索和路由**：修复不同上下文宽度之间的缓存串用、符号片段行号偏差和重复 worktree 证据。摘要刷新会重试失败或过期的内容。

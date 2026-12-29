@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ACE_MCP_VERSION="${ACE_MCP_VERSION:-4.10.11}"
+ACE_MCP_VERSION="${ACE_MCP_VERSION:-4.10.12}"
 ACE_MCP_MIN_NODE_VERSION="${ACE_MCP_MIN_NODE_VERSION:-18.18.0}"
 ACE_MCP_RELEASE_BASE_URL="${ACE_MCP_RELEASE_BASE_URL:-https://gitee.com/AndrewFengCode/ace-mcp/releases/download/v${ACE_MCP_VERSION}}"
 ACE_MCP_TGZ_URL="${ACE_MCP_TGZ_URL:-${ACE_MCP_RELEASE_BASE_URL}/ace-mcp-${ACE_MCP_VERSION}.tgz}"
@@ -115,6 +115,9 @@ verify_install() {
   ace-mcp --version
   ace-mcp --doctor
   log "Install complete. Start the Web panel with: ace-mcp-web"
+  if ace-mcp-configure-codex --help | grep -q -- '--http'; then
+    log "To share the running Web service across Codex sessions, run: ace-mcp-configure-codex --http"
+  fi
 }
 
 configure_codex() {

@@ -1,8 +1,8 @@
 # ace-mcp Windows 使用说明
 
-适用包名：`ace-mcp-v4.10.11-win-x64.zip`。
+适用包名：`ace-mcp-v4.10.12-win-x64.zip`。
 
-发布状态：v4.10.11 自包含 ZIP 尚待回到 Windows 主机补充构建与验证；该产物必须在 Windows x64 + Node.js 22 环境生成并通过原生依赖、CLI、doctor 和 Web smoke，不能用 macOS 构建结果替代。
+发布状态：v4.10.12 自包含 ZIP 尚待回到 Windows 主机补充构建与验证；该产物必须在 Windows x64 + Node.js 22 环境生成并通过原生依赖、CLI、doctor 和 Web smoke，不能用 macOS 构建结果替代。
 
 ## 系统要求
 
@@ -62,7 +62,9 @@ runtime\node.exe scripts\prune-index-history.mjs
 
 ## 启动 Web 面板
 
-1. 解压 `ace-mcp-v4.10.11-win-x64.zip`。
+多个 Codex 会话可以共用一个 Web 进程。启动一次 `start-web.cmd` 后，在解压目录运行 `runtime\node.exe scripts\configure-codex.mjs --http` 并重载 Codex 的 MCP 配置。自定义端口需追加对应的 `--port`。脚本会备份原配置，把本机 `/mcp` 地址和认证头写入 Codex 配置。请保护用户目录下的令牌、配置和备份文件。
+
+1. 解压 `ace-mcp-v4.10.12-win-x64.zip`。
 2. 双击 `start-web.cmd`。
 3. 访问 <http://127.0.0.1:8787/>。
 
@@ -88,7 +90,7 @@ PowerShell 也可以运行：
 {
   "mcpServers": {
     "ace-mcp": {
-      "command": "C:\\Tools\\ace-mcp-v4.10.11-win-x64\\ace-mcp.cmd"
+      "command": "C:\\Tools\\ace-mcp-v4.10.12-win-x64\\ace-mcp.cmd"
     }
   }
 }

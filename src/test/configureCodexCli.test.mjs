@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -18,12 +18,62 @@ function createFixture() {
   return { codexHome, configPath, dataDir, root };
 }
 
-function runConfigure(fixture) {
-  return spawnSync(process.execPath, [configureScript, "--config", fixture.configPath, "--data-dir", fixture.dataDir], {
+function runConfigure(fixture, ...args) {
+  return spawnSync(process.execPath, [configureScript, "--config", fixture.configPath, "--data-dir", fixture.dataDir, ...args], {
     cwd: rootDir,
     encoding: "utf8",
   });
 }
+
+test("configure-codex --http migrates only ace-mcp and preserves per-tool approvals", (t) => {
+  const fixture = createFixture();
+  t.after(() => rmSync(fixture.root, { force: true, recursive: true }));
+  mkdirSync(fixture.codexHome);
+  mkdirSync(path.join(fixture.dataDir, "data"), { recursive: true });
+  const token = "a".repeat(64);
+  writeFileSync(path.join(fixture.dataDir, "data/mcp.token"), token, { mode: 0o600 });
+  const source = [
+    '# keep this', '[mcp_servers.ace-mcp]', 'command = "node"', 'args = [', '  "/opt/ace-mcp/dist/index.js",', ']',
+    'tool_timeout_sec = 90', '[mcp_servers.ace-mcp.tools.search_context]', 'approval_mode = "approve"',
+    '[mcp_servers.other]', 'command = "other"', '',
+  ].join("\n");
+  writeFileSync(fixture.configPath, source);
+  const result = runConfigure(fixture, "--http", "--port", "9000");
+  assert.equal(result.status, 0, result.stderr);
+  const backup = result.stdout.match(/Backup: (.+)/)?.[1];
+  assert.ok(backup);
+  assert.equal(readFileSync(backup, "utf8"), source);
+  assert.ok(!(result.stdout + result.stderr).includes(token));
+  const text = readFileSync(fixture.configPath, "utf8");
+  const config = TOML.parse(text);
+  const server = config.mcp_servers["ace-mcp"];
+  assert.equal(server.url, "http://127.0.0.1:9000/mcp");
+  assert.equal(server.http_headers.Authorization, "Bearer " + token);
+  assert.equal(server.command, undefined);
+  assert.equal(server.args, undefined);
+  assert.equal(server.tools.search_context.approval_mode, "approve");
+  assert.equal(server.tool_timeout_sec, 90);
+  assert.equal(config.mcp_servers.other.command, "other");
+  assert.equal(config.sandbox_workspace_write, undefined);
+  assert.match(text, /# keep this/);
+  if (process.platform !== "win32") assert.equal(statSync(fixture.configPath).mode & 0o077, 0);
+  assert.equal(runConfigure(fixture, "--http", "--port", "9000").status, 0);
+  assert.equal(readFileSync(fixture.configPath, "utf8"), text);
+  const custom = source.replace('command = "node"', 'command = "node"\ncwd = "/tmp"');
+  writeFileSync(fixture.configPath, custom);
+  assert.equal(runConfigure(fixture, "--http").status, 1);
+  assert.equal(readFileSync(fixture.configPath, "utf8"), custom);
+});
+
+test("configure-codex --http fails closed for missing tokens and invalid ports", (t) => {
+  const fixture = createFixture();
+  t.after(() => rmSync(fixture.root, { force: true, recursive: true }));
+  mkdirSync(fixture.codexHome);
+  writeFileSync(fixture.configPath, "# untouched");
+  assert.equal(runConfigure(fixture, "--http").status, 1);
+  assert.equal(runConfigure(fixture, "--http", "--port", "0").status, 1);
+  assert.equal(readFileSync(fixture.configPath, "utf8"), "# untouched");
+});
 
 test("configure-codex creates the sandbox workspace-write section for a new config", () => {
   const fixture = createFixture();

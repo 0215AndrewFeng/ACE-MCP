@@ -1,6 +1,10 @@
 # ace-mcp Release Checklist
 
-## v4.10.11（当前发布状态）
+## v4.10.12（当前发布状态）
+
+共享本机 MCP 服务。本版在 macOS 上验证 tgz，Windows 自包含包待 Windows x64、Node.js 22 环境验证。发布后分别核对 [Gitee Release](https://gitee.com/AndrewFengCode/ace-mcp/releases/tag/v4.10.12) 和 [GitHub Release](https://github.com/0215AndrewFeng/ACE-MCP/releases/tag/v4.10.12)。
+
+## v4.10.11 发布记录
 
 2026-12-26 已发布 [Gitee Release](https://gitee.com/AndrewFengCode/ace-mcp/releases/tag/v4.10.11) 和 [GitHub Release](https://github.com/0215AndrewFeng/ACE-MCP/releases/tag/v4.10.11)。
 
@@ -8,6 +12,8 @@
 - 两端 master 在发布时均指向 `9fbf956b5ce4780f5905eddb0a31751edc833cb8`，带注释的 `v4.10.11` 标签对象均为 `ebacd45a09ed49554f71af5132f172fa2cdc8a28`，解析到同一发布提交。后续发布记录单独提交到 master。
 - Gitee Release #1515551（附件 #4357096）与 GitHub Release #497507616（附件 #941588634）均为最新正式版，标题和正文一致。两端公开下载的 `ace-mcp-4.10.11.tgz` 均为 482830 字节，SHA-256 均为 `3bcce7461088055b6b95f3002e7b949afd54039e6ea045b89fb0ac8b2d19e487`。
 - 本机 NVM 与基础 PATH 下的全局命令均返回 4.10.11。LaunchAgent 重启后 77/77 个项目已就绪，watcher 正常，启动维护队列已清空，租约已释放。
+
+## v4.10.12 验证与发布步骤
 
 本次仅发布 tgz。以下同时要求 Windows ZIP 的命令适用于双产物齐备后。单独发布 tgz 时使用托管平台的 Release 接口，正文及附件清单应与实际发布内容一致。
 
@@ -41,7 +47,7 @@ npm run release:win
 
 打包器必须使用 Node.js 22，且当前 `node_modules` 中必须已有可加载的 `better-sqlite3` 原生绑定。产物会内置同一个 `node.exe`、裁剪后的生产依赖和根目录启动脚本，不在用户机器执行 npm 安装。
 
-截至本清单更新时尚未补齐 v4.10.11 Windows ZIP；必须稍后在 Windows x64 + Node.js 22 主机执行构建、原生绑定加载和 smoke 验证，Darwin 主机结果不能替代该门禁。
+截至本清单更新时尚未补齐 v4.10.12 Windows ZIP；必须稍后在 Windows x64 + Node.js 22 主机执行构建、原生绑定加载和 smoke 验证，Darwin 主机结果不能替代该门禁。
 
 5. 检查 Gitee token 是否误入源码、git history 或打包产物。该命令不会打印 token 内容：
 
@@ -68,8 +74,9 @@ npm run benchmark:search -- --base-url http://127.0.0.1:8787 --project /absolute
 7. 检查包内容：
 
 ```bash
-tar -tf ace-mcp-4.10.11.tgz > /tmp/ace-mcp-tgz-files.txt
+tar -tf ace-mcp-4.10.12.tgz > /tmp/ace-mcp-tgz-files.txt
 rg -Fx "package/dist/index.js" /tmp/ace-mcp-tgz-files.txt
+rg -Fx "package/dist/web/routes/mcpRoutes.js" /tmp/ace-mcp-tgz-files.txt
 rg -Fx "package/dist/core/storage/sqliteIndexWorker.js" /tmp/ace-mcp-tgz-files.txt
 rg -Fx "package/dist/web/static/js/app.js" /tmp/ace-mcp-tgz-files.txt
 rg -Fx "package/dist/web/static/css/main.css" /tmp/ace-mcp-tgz-files.txt
@@ -87,22 +94,22 @@ rg -Fx "package/scripts/repair-fts.mjs" /tmp/ace-mcp-tgz-files.txt
 rg -Fx "package/scripts/prune-index-history.mjs" /tmp/ace-mcp-tgz-files.txt
 rg -Fx "package/dist/core/storage/indexHistory.js" /tmp/ace-mcp-tgz-files.txt
 
-unzip -Z1 release/ace-mcp-v4.10.11-win-x64.zip > /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/dist/index.js" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/dist/core/storage/sqliteIndexWorker.js" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/dist/web/static/js/app.js" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/dist/web/static/css/main.css" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/runtime/node.exe" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/node_modules/better-sqlite3/build/Release/better_sqlite3.node" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/ace-mcp.cmd" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/ace-mcp-web.cmd" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/start-web.cmd" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/doctor.cmd" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/README-WINDOWS.md" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/scripts/reindex-projects.mjs" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/scripts/repair-fts.mjs" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/scripts/prune-index-history.mjs" /tmp/ace-mcp-win-files.txt
-rg -Fx "ace-mcp-v4.10.11-win-x64/dist/core/storage/indexHistory.js" /tmp/ace-mcp-win-files.txt
+unzip -Z1 release/ace-mcp-v4.10.12-win-x64.zip > /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/dist/index.js" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/dist/core/storage/sqliteIndexWorker.js" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/dist/web/static/js/app.js" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/dist/web/static/css/main.css" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/runtime/node.exe" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/node_modules/better-sqlite3/build/Release/better_sqlite3.node" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/ace-mcp.cmd" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/ace-mcp-web.cmd" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/start-web.cmd" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/doctor.cmd" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/README-WINDOWS.md" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/scripts/reindex-projects.mjs" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/scripts/repair-fts.mjs" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/scripts/prune-index-history.mjs" /tmp/ace-mcp-win-files.txt
+rg -Fx "ace-mcp-v4.10.12-win-x64/dist/core/storage/indexHistory.js" /tmp/ace-mcp-win-files.txt
 ```
 
 8. 提交、打 tag 并推送：
@@ -115,32 +122,32 @@ git add -- \
   CHANGELOG.md README.md ROADMAP.md docs/release-checklist.md \
   package.json package-lock.json \
   scripts/README-WINDOWS.md scripts/package-windows.mjs scripts/install-macos.sh \
-  scripts/repair-fts.mjs scripts/prune-index-history.mjs example/eval-cases.example.json \
-  src/config src/core src/index.ts src/server src/version.ts src/web \
-  tasks/todo.md
+  scripts/configure-codex.mjs src/config/cli.ts src/config/packageManifest.test.ts \
+  src/test/configureCodexCli.test.mjs src/version.ts src/web/app.ts \
+  src/web/routes/mcpRoutes.ts src/web/mcp.test.ts tasks/todo.md tasks/lessons.md
 git diff --cached --name-status
 git diff --cached --check
 git diff --cached
-git commit -m "fix: release v4.10.11 indexing and search reliability"
-git tag -a v4.10.11 -m "v4.10.11"
+git commit -m "feat: release v4.10.12 shared Streamable HTTP MCP service"
+git tag -a v4.10.12 -m "v4.10.12"
 git push origin master
-git push origin v4.10.11
+git push origin v4.10.12
 git push github master
-git push github v4.10.11
+git push github v4.10.12
 ```
 
-只有在 staged diff 的文件范围和内容均确认属于 v4.10.11、且对应平台门禁完成后，才执行 commit/tag/push。推送后必须分别核对 `origin/master`、`github/master` 和两端 tag peeled commit。
+只有在 staged diff 的文件范围和内容均确认属于 v4.10.12、且对应平台门禁完成后，才执行 commit/tag/push。推送后必须分别核对 `origin/master`、`github/master` 和两端 tag peeled commit。
 
 9. 创建 Gitee 与 GitHub Release，保持 title、说明、发布状态和附件一致，并验证真实下载链路：
 
 ```bash
-GITEE_TOKEN=<your-token> npm run release:publish -- --version 4.10.11
+GITEE_TOKEN=<your-token> npm run release:publish -- --version 4.10.12
 ```
 
 `release:publish` 默认会在上传后运行 `release:verify-assets`。如需单独复验：
 
 ```bash
-npm run release:verify-assets -- --version 4.10.11
+npm run release:verify-assets -- --version 4.10.12
 ```
 
-GitHub 使用 `gh release create v4.10.11 ace-mcp-4.10.11.tgz --repo 0215AndrewFeng/ACE-MCP --title "v4.10.11" --notes-file <release-notes>`；Windows ZIP 未通过平台门禁时，两端都不得上传或声称已验证该资产。
+GitHub 使用 `gh release create v4.10.12 ace-mcp-4.10.12.tgz --repo 0215AndrewFeng/ACE-MCP --title "v4.10.12" --notes-file <release-notes>`；Windows ZIP 未通过平台门禁时，两端都不得上传或声称已验证该资产。

@@ -1,5 +1,7 @@
 # Lessons
 
+- 2026-12-29: After changing MCP transport, reload the host and verify each loaded thread's HTTP URL and connection status. A cached tool list can survive a failed transport. Killing a live stdio child before reload caused a real Codex tool call to fail with Transport closed.
+
 - 2026-12-25: Check real multi-prefix routing with a full candidate budget. Driving FTS5 MATCH once per highlighted row can exceed the worker deadline. Test both the query plan and the exact selected project set, including linked checkouts and branch-only evidence.
 - 2026-12-25: Exercise no-op event retries and failures at the same timestamp. Keep failures visible to freshness checks and bound retention independently per project.
 

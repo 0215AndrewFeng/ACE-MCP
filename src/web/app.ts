@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { registerAdminRoutes } from "./routes/adminRoutes.js";
 import { registerIndexRoutes } from "./routes/indexRoutes.js";
+import { registerMcpRoutes } from "./routes/mcpRoutes.js";
 import { registerMetaRoutes } from "./routes/metaRoutes.js";
 import { registerProjectProfileRoutes } from "./routes/projectProfileRoutes.js";
 import { registerProjectResolveRoutes } from "./routes/projectResolveRoutes.js";
@@ -19,6 +20,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export async function startWebApp(port: number, dependencies: WebAppDependencies): Promise<WebAppHandle> {
   const app: Express = express();
+  if (dependencies.projectRouter) {
+    await registerMcpRoutes(app, { ...dependencies, projectRouter: dependencies.projectRouter });
+  }
   app.use(express.json());
 
   // Static files with cache control to ensure fresh content during development
