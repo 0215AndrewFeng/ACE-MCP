@@ -1,0 +1,87 @@
+scripts/package-windows.mjs
+  s_7b848b3cfd60e7::t_43155843848204 182
+src/config/packageManifest.test.ts
+  s_7b848b3cfd60e7::t_5afc6b383d2e35 33,36,470-471,478,503-504,507-510,513-515,537,541,548,559,562,575,583-584,652,705,728
+  s_7b848b3cfd60e7::t_fb87996a3b65be 77
+  s_7b848b3cfd60e7::t_2f98bbf1ac6fe0 578,585-589
+  s_7b848b3cfd60e7::t_43155843848204 391
+src/web/mcp.test.ts
+  s_7b848b3cfd60e7::t_468e1271da2750 79,99,106
+  s_7b848b3cfd60e7::t_7ce112e52523ec 3,55-66
+  s_7b848b3cfd60e7::t_a3e74aae0305eb 1-2,4-54,67-78,80-98,100-105,107
+ROADMAP.md
+  s_7b848b3cfd60e7::t_2f98bbf1ac6fe0 131-132
+tasks/lessons.md
+  s_7b848b3cfd60e7::t_b2f57a2e11df0a 3-4
+scripts/README-WINDOWS.md
+  s_7b848b3cfd60e7::t_493f7c1ceded3d 3,5,67,93
+  s_7b848b3cfd60e7::t_43155843848204 65-66
+src/web/routes/mcpRoutes.ts
+  s_7b848b3cfd60e7::t_b24bad6e44b0a6 1,3-32,35-50,67-100
+  s_7b848b3cfd60e7::t_c9a8a2ce4b1cd1 2,33-34,51-66
+package.json
+  s_7b848b3cfd60e7::t_b1885175f9f6dd 3
+  s_695787ea310420::t_46f83ccd9303c0 38
+CHANGELOG.md
+  s_7b848b3cfd60e7::t_2f98bbf1ac6fe0 5-12
+src/web/app.ts
+  s_7b848b3cfd60e7::t_2169ad54eea02a 7
+  s_7b848b3cfd60e7::t_c9a8a2ce4b1cd1 23-25
+src/config/cli.ts
+  s_7b848b3cfd60e7::t_c9a8a2ce4b1cd1 118
+src/test/configureCodexCli.test.mjs
+  s_7b848b3cfd60e7::t_7ce112e52523ec 43-45,62-65
+  s_7b848b3cfd60e7::t_84cf1abbc45213 2,21-22,28-42,46-61,66-76
+  s_7b848b3cfd60e7::t_6169b6bd205d1d 77
+README.md
+  s_7b848b3cfd60e7::t_43155843848204 436-449,524
+  s_7b848b3cfd60e7::t_2f98bbf1ac6fe0 707-711
+  s_7b848b3cfd60e7::t_fcf1d36504b66a 7,113,116,123,132,138,168-169,193,207,267,278,311,317,705
+  s_695787ea310420::t_68a381fc74c5ae 706
+scripts/configure-codex.mjs
+  s_7b848b3cfd60e7::t_7380e7da1aa4eb 7,15,18-19,29-38,52,94
+  s_7b848b3cfd60e7::t_dcb656bafb73dc 134-175,182-186,194-199,221-225
+src/version.ts
+  s_7b848b3cfd60e7::t_5e9d8ce65137d6 2
+scripts/install-macos.sh
+  s_7b848b3cfd60e7::t_43155843848204 118-120
+  s_7b848b3cfd60e7::t_1c945fd33087b1 4
+docs/release-checklist.md
+  s_7b848b3cfd60e7::t_2f98bbf1ac6fe0 3-7,16,79,125-127,131
+  s_7b848b3cfd60e7::t_4e280a8b31b1d8 50,77,97-112,132,134,136,139,144,150,153
+  s_695787ea310420::t_416fb72bb55089 17
+tasks/todo.md
+  s_7b848b3cfd60e7::t_2169ad54eea02a 15
+  s_7b848b3cfd60e7::t_ec1ce8f26d647e 6
+  s_7b848b3cfd60e7::t_1262b29456eaab 17
+  s_7b848b3cfd60e7::t_b2f57a2e11df0a 18-25
+  s_7b848b3cfd60e7::t_8c293086f1f528 10-14,26
+  s_7b848b3cfd60e7::t_2f98bbf1ac6fe0 1-5,7-9
+  s_7b848b3cfd60e7::t_c9a8a2ce4b1cd1 16
+package-lock.json
+  s_695787ea310420::t_53134ee4e8f746 3,9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.2",
+  "base_commit_sha": "bf7c1a4e3e835360bf6f73ba048f169ca19cf82e",
+  "prompts": {},
+  "sessions": {
+    "s_695787ea310420": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2549f-bf78-73f2-918b-11fd1975afdd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Andrew <1980250960@qq.com>"
+    },
+    "s_7b848b3cfd60e7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c07b-6c40-7c43-bd0d-ce4287b7d92d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Andrew <1980250960@qq.com>"
+    }
+  }
+}
