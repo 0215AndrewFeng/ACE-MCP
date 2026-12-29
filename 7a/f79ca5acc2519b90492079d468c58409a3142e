@@ -1,0 +1,21 @@
+docs/release-checklist.md
+  s_7b848b3cfd60e7::t_d8dab33d2b09ec 5-9
+tasks/todo.md
+  s_7b848b3cfd60e7::t_d8dab33d2b09ec 7-16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.2",
+  "base_commit_sha": "7af79ca5acc2519b90492079d468c58409a3142e",
+  "prompts": {},
+  "sessions": {
+    "s_7b848b3cfd60e7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c07b-6c40-7c43-bd0d-ce4287b7d92d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Andrew <1980250960@qq.com>"
+    }
+  }
+}
